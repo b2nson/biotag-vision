@@ -6,6 +6,8 @@ clean / occluded / stained / damaged.
 Real photos: label them in Roboflow (YOLO format, same 4 class names in the
 same order) and put them in data/real/images/{train,val} + data/real/labels/...
 They are merged in automatically and matter more than synthetic images.
+Photos in data/real/images/test are never trained on; they are scored at the end
+as a held-out test set (e.g. from capture_app/server.py).
 
 Examples:
   python scripts/train_detector.py                       # yolo26s, 100 epochs
@@ -29,10 +31,13 @@ def build_yaml(data_root: Path, real_root: Path) -> Path:
         print(f"+ real photos: {real_root / 'images/train'}")
     if (real_root / "images/val").exists():
         val.append(str((real_root / "images/val").resolve()))
+    test = real_root / "images/test"
+    has_test = test.exists() and any(test.glob("*.jpg"))
     y = data_root / "det" / "biotag_det_merged.yaml"
     y.write_text(
         "train:\n" + "".join(f"  - {p}\n" for p in train)
         + "val:\n" + "".join(f"  - {p}\n" for p in val)
+        + (f"test: {test.resolve()}\n" if has_test else "")
         + "names:\n" + "".join(f"  {i}: {n}\n" for i, n in enumerate(CONDITIONS))
     )
     return y
@@ -67,6 +72,9 @@ def main():
     shutil.copy(best, "models/biotag_det.pt")
     metrics = YOLO("models/biotag_det.pt").val(data=str(yaml), imgsz=args.imgsz, device=args.device, plots=False)
     print(f"saved models/biotag_det.pt   mAP50={metrics.box.map50:.3f}  mAP50-95={metrics.box.map:.3f}")
+    if "test:" in yaml.read_text():
+        t = YOLO("models/biotag_det.pt").val(data=str(yaml), split="test", imgsz=args.imgsz, device=args.device, plots=False)
+        print(f"real test photos:            mAP50={t.box.map50:.3f}  mAP50-95={t.box.map:.3f}")
 
 
 if __name__ == "__main__":

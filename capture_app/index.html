@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14181f">
+<title>BioTag Capture</title>
+<style>
+  :root {
+    --bg: #0f1217; --panel: #181c23; --line: #2a303a; --text: #e9edf2; --muted: #8b95a3;
+    --recycle: #2f7df6; --compost: #2fa35a; --landfill: #6b7280; --accent: #f5b942; --bad: #ef5350;
+    --radius: 14px;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 560px; margin: 0 auto; padding: 16px 16px calc(24px + env(safe-area-inset-bottom)); }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
+  h1 { font-size: 20px; margin: 0; letter-spacing: .2px; }
+  h1 span { color: var(--muted); font-weight: 500; }
+  .label { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 18px 0 8px; }
+
+  .seg { display: inline-flex; background: var(--panel); border: 1px solid var(--line); border-radius: 999px; padding: 3px; }
+  .seg button { border: 0; background: none; color: var(--muted); font: inherit; font-size: 14px;
+    padding: 6px 12px; border-radius: 999px; cursor: pointer; }
+  .seg button.on { background: var(--text); color: var(--bg); font-weight: 600; }
+
+  .bins { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .bins button { border: 2px solid var(--line); background: var(--panel); color: var(--text); font: inherit;
+    font-weight: 600; padding: 16px 6px; border-radius: var(--radius); cursor: pointer; text-transform: capitalize; }
+  .bins button[data-v="recycle"].on { background: var(--recycle); border-color: var(--recycle); }
+  .bins button[data-v="compost"].on { background: var(--compost); border-color: var(--compost); }
+  .bins button[data-v="landfill"].on { background: var(--landfill); border-color: var(--landfill); }
+
+  .chips { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  .chips button { border: 1px solid var(--line); background: var(--panel); color: var(--text); font: inherit;
+    padding: 11px 10px; border-radius: 10px; cursor: pointer; text-align: left; }
+  .chips button small { display: block; color: var(--muted); font-size: 12px; }
+  .chips button.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+
+  input[type=text] { width: 100%; background: var(--panel); border: 1px solid var(--line); color: var(--text);
+    font: inherit; padding: 12px 14px; border-radius: 10px; outline: none; }
+  input[type=text]:focus { border-color: var(--accent); }
+
+  .shoot { display: block; width: 100%; margin-top: 22px; padding: 20px; border: 0; border-radius: var(--radius);
+    background: var(--accent); color: #1a1406; font: inherit; font-size: 19px; font-weight: 700; cursor: pointer; }
+  .shoot:disabled { opacity: .6; }
+  .shoot small { display: block; font-size: 13px; font-weight: 500; opacity: .75; margin-top: 2px; }
+
+  .result { margin-top: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; display: none; }
+  .result canvas { display: block; width: 100%; height: auto; background: #000; }
+  .result .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 14px; }
+  .status { font-size: 14px; }
+  .status b.ok { color: var(--compost); }
+  .status b.bad { color: var(--bad); }
+  .ghost { border: 1px solid var(--line); background: none; color: var(--text); font: inherit; font-size: 14px;
+    padding: 8px 12px; border-radius: 10px; cursor: pointer; white-space: nowrap; }
+
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; font-size: 14px; }
+  th, td { padding: 8px 6px; text-align: right; border-bottom: 1px solid var(--line); }
+  th:first-child, td:first-child { text-align: left; }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; }
+  tr.cur td { color: var(--text); font-weight: 600; }
+  tr:not(.cur) td { color: var(--muted); }
+
+  .recent { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+  .recent figure { margin: 0; position: relative; aspect-ratio: 3/4; border-radius: 8px; overflow: hidden; background: var(--panel); }
+  .recent img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .recent figcaption { position: absolute; left: 0; right: 0; bottom: 0; padding: 3px 5px; font-size: 11px;
+    background: linear-gradient(transparent, rgba(0,0,0,.8)); text-transform: capitalize; }
+  .recent .nobox { position: absolute; top: 4px; right: 4px; background: var(--bad); color: #fff; font-size: 10px;
+    padding: 1px 5px; border-radius: 4px; }
+  .empty { color: var(--muted); font-size: 14px; }
+  .note { color: var(--muted); font-size: 13px; margin-top: 8px; }
+  .toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translateX(-50%);
+    background: var(--bad); color: #fff; padding: 10px 16px; border-radius: 10px; font-size: 14px; display: none; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>BioTag <span>Capture</span></h1>
+    <div class="seg" id="split">
+      <button data-v="test">Test</button><button data-v="val">Val</button><button data-v="train">Train</button>
+    </div>
+  </header>
+
+  <div class="label">Bin on the sticker</div>
+  <div class="bins" id="bin">
+    <button data-v="recycle">Recycle</button><button data-v="compost">Compost</button><button data-v="landfill">Landfill</button>
+  </div>
+
+  <div class="label">Sticker condition</div>
+  <div class="chips" id="condition">
+    <button data-v="biotag_clean">Clean<small>fully visible</small></button>
+    <button data-v="biotag_occluded">Occluded<small>partly covered</small></button>
+    <button data-v="biotag_stained">Stained<small>food, liquid, dirt</small></button>
+    <button data-v="biotag_damaged">Damaged<small>torn, crumpled, peeled</small></button>
+  </div>
+
+  <div class="label">Item</div>
+  <input type="text" id="item" list="items" placeholder="e.g. bottle, mailer, coffee cup" autocomplete="off">
+  <datalist id="items">
+    <option value="bottle"><option value="can"><option value="container"><option value="cup">
+    <option value="wrapper"><option value="mailer"><option value="napkin"><option value="takeout">
+    <option value="chip bag"><option value="foam"><option value="paper bag"><option value="food scraps">
+  </datalist>
+
+  <input type="file" id="file" accept="image/*" capture="environment" hidden>
+  <button class="shoot" id="shoot">Take photo<small id="shootsub"></small></button>
+
+  <div class="result" id="result">
+    <canvas id="preview"></canvas>
+    <div class="row">
+      <div class="status" id="status"></div>
+      <button class="ghost" id="undo">Undo</button>
+    </div>
+  </div>
+
+  <div class="label">Photos so far</div>
+  <table id="counts"></table>
+
+  <div class="label">Recent</div>
+  <div class="recent" id="recent"></div>
+  <p class="note" id="modelnote"></p>
+</main>
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const state = Object.assign(
+  { split: "test", bin: "landfill", condition: "biotag_clean", item: "" },
+  JSON.parse(localStorage.getItem("biotag-capture") || "{}")
+);
+let last = null;
+
+function save() { localStorage.setItem("biotag-capture", JSON.stringify(state)); }
+
+function bindGroup(id, key) {
+  const el = $(id);
+  const paint = () => el.querySelectorAll("button").forEach(b => b.classList.toggle("on", b.dataset.v === state[key]));
+  el.addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (!b) return;
+    state[key] = b.dataset.v; save(); paint(); updateSub();
+    if (key === "split") refresh();
+  });
+  paint();
+}
+bindGroup("split", "split");
+bindGroup("bin", "bin");
+bindGroup("condition", "condition");
+$("item").value = state.item;
+$("item").addEventListener("input", () => { state.item = $("item").value; save(); updateSub(); });
+
+function updateSub() {
+  const c = state.condition.replace("biotag_", "");
+  $("shootsub").textContent = `${state.bin} · ${c} · ${state.item || "item"} → ${state.split}`;
+}
+updateSub();
+
+function toast(msg) {
+  const t = $("toast"); t.textContent = msg; t.style.display = "block";
+  clearTimeout(toast.t); toast.t = setTimeout(() => (t.style.display = "none"), 3500);
+}
+
+$("shoot").addEventListener("click", () => $("file").click());
+
+// Shrink to 1920px on the long side (applies the phone's EXIF rotation) before upload.
+async function toJpeg(file) {
+  const bmp = await createImageBitmap(file, { imageOrientation: "from-image" });
+  const scale = Math.min(1, 1920 / Math.max(bmp.width, bmp.height));
+  const c = document.createElement("canvas");
+  c.width = Math.round(bmp.width * scale); c.height = Math.round(bmp.height * scale);
+  c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+  const blob = await new Promise(r => c.toBlob(r, "image/jpeg", 0.92));
+  return { blob, canvas: c };
+}
+
+function showResult(canvas, row) {
+  const p = $("preview");
+  p.width = canvas.width; p.height = canvas.height;
+  const g = p.getContext("2d");
+  g.drawImage(canvas, 0, 0);
+  if (row.box) {
+    const [x, y, w, h] = row.box;
+    g.lineWidth = Math.max(4, canvas.width / 250);
+    g.strokeStyle = "#f5b942";
+    g.strokeRect((x - w / 2) * p.width, (y - h / 2) * p.height, w * p.width, h * p.height);
+  }
+  const cond = row.condition.replace("biotag_", "");
+  $("status").innerHTML = row.box
+    ? `<b class="ok">Saved</b> · ${row.bin} · ${cond} · box ${row.det_conf}`
+    : `<b class="bad">Saved, no sticker found</b> · label it by hand`;
+  $("result").style.display = "block";
+  $("undo").disabled = false;
+}
+
+$("file").addEventListener("change", async () => {
+  const f = $("file").files[0];
+  $("file").value = "";
+  if (!f) return;
+  const btn = $("shoot");
+  btn.disabled = true; btn.firstChild.textContent = "Saving…";
+  try {
+    const { blob, canvas } = await toJpeg(f);
+    const q = new URLSearchParams({ bin: state.bin, condition: state.condition, split: state.split, item: state.item });
+    const res = await fetch("/api/photo?" + q, { method: "POST", body: blob, headers: { "Content-Type": "image/jpeg" } });
+    const row = await res.json();
+    if (!res.ok) throw new Error(row.error || res.status);
+    last = row;
+    showResult(canvas, row);
+    refresh();
+  } catch (e) {
+    toast("Upload failed: " + e.message);
+  } finally {
+    btn.disabled = false; btn.firstChild.textContent = "Take photo";
+  }
+});
+
+$("undo").addEventListener("click", async () => {
+  if (!last) return;
+  const q = new URLSearchParams({ split: last.split, file: last.file });
+  const res = await fetch("/api/delete?" + q, { method: "POST" });
+  if (!res.ok) return toast("Undo failed");
+  $("status").innerHTML = `Deleted ${last.file}`;
+  $("undo").disabled = true;
+  last = null;
+  refresh();
+});
+
+async function refresh() {
+  const s = await (await fetch("/api/stats")).json();
+  const bins = ["recycle", "compost", "landfill"];
+  let html = `<tr><th>Split</th>${bins.map(b => `<th>${b}</th>`).join("")}<th>Total</th></tr>`;
+  for (const sp of ["test", "val", "train"]) {
+    const c = s.counts[sp]; const tot = bins.reduce((a, b) => a + c[b], 0);
+    html += `<tr class="${sp === state.split ? "cur" : ""}"><td>${sp}</td>${bins.map(b => `<td>${c[b]}</td>`).join("")}<td>${tot}</td></tr>`;
+  }
+  $("counts").innerHTML = html;
+  $("recent").innerHTML = s.recent.length
+    ? s.recent.map(r => `<figure><img loading="lazy" src="/photos/${r.split}/${r.file}" alt="">
+        ${r.box_found === "yes" ? "" : `<span class="nobox">no box</span>`}
+        <figcaption>${r.bin} · ${r.condition.replace("biotag_", "")}</figcaption></figure>`).join("")
+    : `<p class="empty">No photos yet.</p>`;
+  $("modelnote").textContent = s.model ? "" : "Detector not loaded: photos are saved without boxes. Run scripts/autolabel.py later.";
+}
+refresh();
+</script>
+</body>
+</html>

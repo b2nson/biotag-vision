@@ -2,8 +2,8 @@
 """
 Draft YOLO label files for real photos using the current detector.
 
-For every image in data/real/images/{train,val} that has no matching
-data/real/labels/{train,val}/<name>.txt, run models/biotag_det.pt and write
+For every image in data/real/images/{train,val,test} that has no matching
+data/real/labels/{train,val,test}/<name>.txt, run models/biotag_det.pt and write
 its boxes as a label file. With --watch it keeps running and labels new
 photos as soon as you paste them in.
 
@@ -26,7 +26,7 @@ from pathlib import Path
 from ultralytics import YOLO
 
 IMG_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
-SPLITS = ("train", "val")
+SPLITS = ("train", "val", "test")
 
 
 def label_path(img: Path, real: Path) -> Path:
@@ -91,7 +91,7 @@ def main():
     model = YOLO(args.model)
     tried = set()  # images with no detection, so --watch doesn't retry them forever
     if args.watch:
-        print(f"watching {real / 'images'}/{{train,val}}  (Ctrl+C to stop)")
+        print(f"watching {real / 'images'}/{{train,val,test}}  (Ctrl+C to stop)")
     try:
         while True:
             for img in pending(real, args.overwrite):
