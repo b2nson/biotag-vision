@@ -3,8 +3,9 @@
     python3 -m biotag.main --config config.yaml
     python3 -m biotag.main --camera zed
     python3 -m biotag.main --camera mock --no-link --headless     (desk test)
+    sudo python3 -m biotag.main --link servo     (Pi Camera + lid servo on pin 33, no ESP32)
 
-States:  IDLE -> (decision) -> OPEN -> (ESP32 reports lid closed) -> COOLDOWN -> IDLE
+States:  IDLE -> (decision) -> OPEN -> (lid reports closed) -> COOLDOWN -> IDLE
 """
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ from .display import Screen, render
 from .esp32_link import Esp32Link, NullLink
 from .materials import Materials
 from .presence import PresenceDetector
+from .servo_lid import ServoLid
 from .tag_reader import TagReader
 from .types import Decision, Observation
 
@@ -148,7 +150,8 @@ def main() -> None:
     ap.add_argument("--config", default="config.yaml")
     ap.add_argument("--camera", help="override camera.type: csi | zed | esp32cam | usb | mock")
     ap.add_argument("--port", help="override link.port, e.g. /dev/ttyUSB0")
-    ap.add_argument("--no-link", action="store_true", help="run without an ESP32")
+    ap.add_argument("--link", choices=["esp32", "servo"], help="override link.type")
+    ap.add_argument("--no-link", action="store_true", help="run without an ESP32 or servo")
     ap.add_argument("--headless", action="store_true", help="no display window")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args()
@@ -160,10 +163,14 @@ def main() -> None:
         cfg["camera"]["type"] = args.camera
     if args.port:
         cfg["link"]["port"] = args.port
+    if args.link:
+        cfg["link"]["type"] = args.link
 
     lk = cfg["link"]
     if args.no_link or not lk["enabled"]:
         link = NullLink()
+    elif lk.get("type", "esp32") == "servo":
+        link = ServoLid(cfg["servo"]).start()
     else:
         link = Esp32Link(lk["port"], lk["baud"], lk["ack_timeout_s"], lk["retries"], lk["heartbeat_s"]).start()
         if not link.wait_connected(5.0):

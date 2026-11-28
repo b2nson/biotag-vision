@@ -57,6 +57,7 @@ read, the lid command sent, and the simulated lid close.
 5. **Check a camera** - `python3 tools/check_camera.py csi` (or `zed`, `esp32cam`) - `camera/README.md`
 6. **Print tags** - `python3 tools/generate_tags.py --demo`
 7. **Run** - `python3 -m biotag.main` (camera is chosen in `config.yaml`)
+   - **No ESP32?** With `link.type: servo` (the default in `config.yaml`) a recycle decision runs the lid servo on pin 33 directly: 75 -> 165 -> 75 degrees. Compost and landfill do not move it. Set up the PWM pin first (see `tools/servo_direct.py`), then `sudo python3 -m biotag.main`.
 8. **Add the vision fallback** - `tools/train.py`, then put the model at `jetson/models/biotag.engine`
 
 ## What has and has not been tested

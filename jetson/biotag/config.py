@@ -23,11 +23,22 @@ DEFAULTS = {
     },
     "link": {
         "enabled": True,
+        "type": "esp32",          # esp32 (serial lid controller) | servo (Jetson PWM pin)
         "port": "/dev/ttyTHS1",   # 40-pin header UART. USB cable: /dev/ttyUSB0
         "baud": 115200,
         "ack_timeout_s": 0.3,
         "retries": 3,
         "heartbeat_s": 2.0,
+    },
+    "servo": {                    # used when link.type is "servo"
+        "pin": 33,                # BOARD pin with PWM enabled (15, 32 or 33)
+        "bins": ["R"],            # bins that have a lid on this servo
+        "rest_deg": 75,
+        "turn_deg": 90,
+        "hold_s": 1.0,            # time the lid stays open
+        "step_ms": 12,            # ms per degree (0 = jump)
+        "min_us": 500,            # pulse width at 0 degrees
+        "max_us": 2400,           # pulse width at 180 degrees
     },
     "tag": {
         "prefix": "BT1",

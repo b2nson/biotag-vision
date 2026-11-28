@@ -22,8 +22,17 @@ camera:
 
 link:
   enabled: true
+  type: servo          # servo = lid servo on a Jetson PWM pin | esp32 = serial lid controller
   port: /dev/ttyTHS1   # 40-pin header UART. With a USB cable use /dev/ttyUSB0
   baud: 115200
+
+servo:                 # used when link.type is servo
+  pin: 33              # BOARD pin with PWM enabled (see tools/servo_direct.py)
+  bins: [R]            # only recycle has a lid: R -> cycle, C/L -> no motion
+  rest_deg: 75
+  turn_deg: 90         # cycle is 75 -> 165 -> 75
+  hold_s: 1.0
+  step_ms: 12
 
 classifier:
   enabled: true
