@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""Make fresh synthetic data, then train detector and classifier, finishing by 6 AM."""
+import ctypes
+import datetime as dt
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+os.chdir(ROOT)
+Path("logs").mkdir(exist_ok=True)
+LOG = open("logs/train_overnight.log", "a", encoding="utf-8")
+
+
+def say(msg):
+    line = f"[{dt.datetime.now():%H:%M:%S}] {msg}"
+    print(line, flush=True)
+    LOG.write(line + "\n")
+    LOG.flush()
+
+
+def run(*args):
+    say("running: " + " ".join(args))
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
+    p = subprocess.Popen([sys.executable, *args], stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, env=env)
+    for raw in p.stdout:
+        text = raw.decode("utf-8", "replace")
+        sys.stdout.buffer.write(raw)
+        sys.stdout.flush()
+        LOG.write(text)
+        LOG.flush()
+    if p.wait():
+        say(f"FAILED (exit {p.returncode}): {args[0]}")
+        sys.exit(p.returncode)
+
+
+def hours_until(t):
+    return (t - dt.datetime.now()).total_seconds() / 3600
+
+
+if os.name == "nt":  # keep the PC awake while this runs
+    ctypes.windll.kernel32.SetThreadExecutionState(0x80000001)
+
+import torch
+if not torch.cuda.is_available():
+    say("FAILED: PyTorch cannot see the GPU")
+    sys.exit(1)
+say(f"GPU: {torch.cuda.get_device_name(0)}")
+
+now = dt.datetime.now()
+end = now.replace(hour=6, minute=0, second=0, microsecond=0)
+if end <= now:
+    end += dt.timedelta(days=1)
+if hours_until(end) > 8:
+    say("FAILED: started too long before 6 AM (or just after it)")
+    sys.exit(1)
+
+run("scripts/make_synthetic.py", "--n", "20000")
+
+# leave about 50 min for the classifier and 10 min of slack for final checks
+det_hours = hours_until(end) - 1.0
+if det_hours < 0.25:
+    say("FAILED: not enough time left before 6 AM")
+    sys.exit(1)
+run("scripts/train_detector.py", "--device", "0", "--hours", f"{det_hours:.2f}", "--patience", "0")
+cls_hours = max(0.1, min(0.75, hours_until(end) - 0.15))
+run("scripts/train_classifier.py", "--device", "0", "--hours", f"{cls_hours:.2f}", "--patience", "0")
+say("DONE: models/biotag_det.pt and models/biotag_cls.pt are ready")

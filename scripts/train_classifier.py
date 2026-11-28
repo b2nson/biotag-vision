@@ -27,13 +27,15 @@ def main():
     ap.add_argument("--batch", type=int, default=64)
     ap.add_argument("--device", default=None)
     ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--hours", type=float, default=None, help="train for this long (overrides --epochs)")
+    ap.add_argument("--patience", type=int, default=None, help="early-stop patience, 0 = never")
     args = ap.parse_args()
 
     model = YOLO(args.model)
     model.train(
         data=str(Path(args.data).resolve()), epochs=args.epochs, imgsz=args.imgsz, batch=args.batch,
         device=args.device, workers=args.workers, project="runs", name="biotag_cls", exist_ok=True,
-        patience=15, fliplr=0.0, degrees=20, hsv_v=0.5, erasing=0.4,  # random erasing = extra occlusion practice
+        time=args.hours, patience=15 if args.patience is None else args.patience, fliplr=0.0, degrees=20, hsv_v=0.5, erasing=0.4,  # random erasing = extra occlusion practice
     )
     Path("models").mkdir(exist_ok=True)
     shutil.copy(Path(model.trainer.save_dir) / "weights" / "best.pt", "models/biotag_cls.pt")

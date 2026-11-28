@@ -48,6 +48,8 @@ def main():
     ap.add_argument("--batch", type=int, default=16, help="use 4-8 if training on the Orin Nano")
     ap.add_argument("--device", default=None, help="0 for GPU, cpu, or leave empty for auto")
     ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--hours", type=float, default=None, help="train for this long (overrides --epochs)")
+    ap.add_argument("--patience", type=int, default=None, help="early-stop patience, 0 = never")
     args = ap.parse_args()
 
     yaml = build_yaml(Path(args.data), Path(args.real))
@@ -55,7 +57,7 @@ def main():
     model.train(
         data=str(yaml), epochs=args.epochs, imgsz=args.imgsz, batch=args.batch,
         device=args.device, workers=args.workers, project="runs", name="biotag_det", exist_ok=True,
-        patience=25, close_mosaic=10,
+        patience=25 if args.patience is None else args.patience, close_mosaic=10, time=args.hours,
         # extra robustness for real bins: rotation, perspective, lighting, partial blocking
         degrees=15, perspective=0.0005, hsv_h=0.02, hsv_s=0.6, hsv_v=0.5,
         fliplr=0.0,  # tags have text/codes; mirrored tags never occur in real life
