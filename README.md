@@ -37,10 +37,16 @@ python scripts/train_classifier.py
 ## Collecting real photos
 
 ```bash
-python capture_app/server.py      # then open the printed http://<pc-ip>:8000 on your phone
+python capture_app/server.py      # then open the printed https://<pc-ip>:8000 on your phone
 ```
 
-Pick the bin, the sticker's condition, the item and the split (test / val / train), then tap **Take photo**. Each photo goes to `data/real/images/<split>/`. The detector finds the sticker box and writes the label with the condition you picked, and the photo is logged in `data/real/photos.csv`. Test photos are never trained on: `train_detector.py` scores them as a held-out set at the end. Photos where no sticker is found get no label file. Label those by hand, or with `scripts/autolabel.py`.
+The phone shows the live camera. Point it at a BioTag and tap **Detect**: the PC runs the same steps as the bin (detector, then the tag's code, then the classifier) and shows RECYCLE, COMPOST or LANDFILL. The first visit shows a certificate warning, because the server uses a self-signed certificate (phones only allow the live camera over https). Tap Advanced, then Proceed.
+
+- **Confident answer:** tap **Correct** (nothing is saved) or **Wrong**.
+- **No sticker found, the classifier is unsure, or you tapped Wrong:** the photo is saved straight away to `data/real/images/test/`. Pick the right bin and sticker condition, and drag a box around the sticker if the detector didn't find one. The label file is written with your answers.
+- **No box:** the photo moves to `data/real/needs_box/` so the test set only holds labeled photos. Tap it under Recent later to add the box.
+
+Every photo is logged in `data/real/photos.csv` with its bin, condition, item and what the model predicted. Test photos are never trained on: `train_detector.py` scores them as a held-out set at the end.
 
 ## Next steps
 
