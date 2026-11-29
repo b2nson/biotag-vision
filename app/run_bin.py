@@ -401,7 +401,10 @@ def main():
 
         if not args.no_display:
             cv2.imshow(win, draw(frame, dets[:3], state, counts, fps))
-            if args.fullscreen and n <= 2:  # GTK builds (JetPack's OpenCV) ignore it until the window is shown
+            # GTK builds (JetPack's OpenCV) drop the request while the window is still being mapped, and
+            # GNOME may maximize it instead, so keep asking for the first ~10 s until it sticks.
+            if args.fullscreen and n <= 300 and n % 15 == 1 and \
+                    cv2.getWindowProperty(win, cv2.WND_PROP_FULLSCREEN) != cv2.WINDOW_FULLSCREEN:
                 cv2.setWindowProperty(win, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
             key = cv2.waitKey(1) & 0xFF
             if key in (ord("q"), 27):
