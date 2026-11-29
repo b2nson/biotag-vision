@@ -131,6 +131,9 @@ def load_rcycl_codes(path):
     return {k.upper(): LETTER_TO_BIN[v["bin"].upper()] for k, v in data.items() if not k.startswith("_")}
 
 
+_DEFAULT_CODES = None
+
+
 def bin_from_payload(payload, bins, codes=None):
     """Map decoded tag text to a bin.
 
@@ -138,7 +141,12 @@ def bin_from_payload(payload, bins, codes=None):
     Rcycl app does it. The older BIOTAG:RECYCLE:<id> demo format still works.
     """
     up = payload.upper()
-    hit = (codes or {}).get("".join(up.split()))
+    if codes is None:  # callers like capture_app/server.py get the default table
+        global _DEFAULT_CODES
+        if _DEFAULT_CODES is None:
+            _DEFAULT_CODES = load_rcycl_codes(RCYCL_CODES)
+        codes = _DEFAULT_CODES
+    hit = codes.get("".join(up.split()))
     if hit:
         return hit
     for b in bins:
