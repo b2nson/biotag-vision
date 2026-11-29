@@ -10,9 +10,18 @@ for the right bin and sticker condition. You can also drag a box around the
 sticker if the detector missed it. If a confident answer is wrong, tap Wrong
 and it is saved the same way.
 
-Every saved photo gets a row in data/real/photos.csv (bin, condition, item and
-what the model predicted). Photos you skip the box for go to data/real/needs_box/
-so the test set only holds labeled photos.
+A confident answer you tap Correct on is saved too, with the detector's box
+as its label, so every confirmed detection adds a labeled photo.
+
+Items with no BioTag at all: pick "No tag" as the condition. The whole photo is
+saved to data/real/no_tag/<bin>/ with no box. That is the folder layout an
+item classifier (like the MobileNetV3 model) trains on; the YOLO sticker models
+never see these photos.
+
+Every saved photo gets a row in data/real/photos.csv (bin, condition, item,
+what the model predicted, and whether it came from a Correct tap). Photos you
+skip the box for go to data/real/needs_box/ so the test set only holds labeled
+photos.
 
 Run on the 3070 PC (from the repo root):
   .venv\\Scripts\\python capture_app\\server.py
@@ -47,16 +56,18 @@ REAL = ROOT / "data" / "real"
 CSV_PATH = REAL / "photos.csv"
 CERT_DIR = HERE / ".cert"
 CSV_FIELDS = ["file", "split", "bin", "condition", "item", "taken_at", "box_found",
-              "det_conf", "det_class", "pred_bin", "pred_src", "pred_conf"]
+              "det_conf", "det_class", "pred_bin", "pred_src", "pred_conf", "source"]
 
 BINS = ["recycle", "compost", "landfill"]
 CONDITIONS = ["biotag_clean", "biotag_occluded", "biotag_stained", "biotag_damaged"]  # same order as train_detector.py
-SPLITS = ["test", "needs_box"]
+NO_TAG = "no_tag"   # condition and split for items with no sticker at all
+SPLITS = ["test", "needs_box", NO_TAG]
 NAME_RE = re.compile(r"[a-z0-9_-]+\.jpg")
 MAX_UPLOAD = 25 * 1024 * 1024
 
 pipe = None  # Pipeline, set in main()
 file_lock = threading.Lock()
+detected = {b: 0 for b in BINS}  # confident answers since the server started
 
 
 # ------------------------------------------------------------------ models
@@ -137,6 +148,38 @@ def check_name(split, name):
         raise ValueError("bad photo name")
 
 
+def pred_fields(pred: dict) -> dict:
+    return {"det_conf": f"{pred.get('det_conf', 0):.2f}" if pred.get("box") else "",
+            "det_class": pred.get("det_class", ""), "pred_bin": pred.get("bin") or "",
+            "pred_src": pred.get("src", ""), "pred_conf": f"{pred.get('bin_conf', 0):.2f}" if pred.get("bin") else ""}
+
+
+def save_confirmed(data: bytes, pred: dict) -> dict:
+    """A confident answer the user confirmed: save the photo with the detector's box as its label."""
+    if not data.startswith(b"\xff\xd8"):
+        raise ValueError("expected a JPEG")
+    bin_, cond, box = pred.get("bin"), pred.get("det_class"), pred.get("box")
+    if bin_ not in BINS or cond not in CONDITIONS:
+        raise ValueError("nothing to confirm")
+    if not (isinstance(box, list) and len(box) == 4 and all(isinstance(v, (int, float)) for v in box)):
+        raise ValueError("bad box")
+    x, y, w, h = (min(1.0, max(0.0, float(v))) for v in box)
+    stamp = datetime.now()
+    name = f"{bin_}_item_{stamp:%Y%m%d_%H%M%S_%f}"[:-3] + ".jpg"
+    with file_lock:
+        lbl_dir, img_dir = REAL / "labels" / "test", REAL / "images" / "test"
+        lbl_dir.mkdir(parents=True, exist_ok=True)
+        img_dir.mkdir(parents=True, exist_ok=True)
+        # label before the image lands, so autolabel --watch never writes its own guess
+        (lbl_dir / (name[:-4] + ".txt")).write_text(f"{CONDITIONS.index(cond)} {x:.4f} {y:.4f} {w:.4f} {h:.4f}\n")
+        (img_dir / name).write_bytes(data)
+        row = {"file": name, "split": "test", "bin": bin_, "condition": cond, "item": "item",
+               "taken_at": stamp.isoformat(timespec="seconds"), "box_found": "yes", **pred_fields(pred),
+               "source": "confirmed"}
+        write_rows(read_rows() + [row])
+    return row
+
+
 def save_pending(data: bytes, pred: dict | None) -> dict:
     """Save a photo into the test set right away; it is labeled afterwards."""
     if not data.startswith(b"\xff\xd8"):
@@ -148,20 +191,23 @@ def save_pending(data: bytes, pred: dict | None) -> dict:
     (d / name).write_bytes(data)
     pred = pred or {}
     row = {"file": name, "split": "test", "bin": "unlabeled", "condition": "", "item": "",
-           "taken_at": stamp.isoformat(timespec="seconds"), "box_found": "no",
-           "det_conf": f"{pred.get('det_conf', 0):.2f}" if pred.get("box") else "",
-           "det_class": pred.get("det_class", ""), "pred_bin": pred.get("bin") or "",
-           "pred_src": pred.get("src", ""), "pred_conf": f"{pred.get('bin_conf', 0):.2f}" if pred.get("bin") else ""}
+           "taken_at": stamp.isoformat(timespec="seconds"), "box_found": "no", **pred_fields(pred),
+           "source": "pending"}
     with file_lock:
         write_rows(read_rows() + [row])
     return row
 
 
 def label_photo(split, name, bin_, cond, item, box):
-    """Give a saved test photo its bin/condition, and its label file if there is a box."""
+    """Give a saved photo its bin/condition, and its label file if there is a box.
+
+    condition "no_tag" sends the whole photo to data/real/no_tag/<bin>/ with no box.
+    """
     check_name(split, name)
-    if bin_ not in BINS or cond not in CONDITIONS:
+    if bin_ not in BINS or (cond not in CONDITIONS and cond != NO_TAG):
         raise ValueError("pick a bin and a condition")
+    if cond == NO_TAG:
+        box = None
     if box is not None:
         if not (isinstance(box, list) and len(box) == 4 and all(isinstance(v, (int, float)) for v in box)):
             raise ValueError("bad box")
@@ -176,8 +222,12 @@ def label_photo(split, name, bin_, cond, item, box):
             raise ValueError("photo not found")
 
         new_name = f"{bin_}_{slug(item)}_{name.split('_', 1)[1]}" if name.startswith("unlabeled_") else name
-        new_split = "test" if box is not None else "needs_box"
-        dst_dir = REAL / "images" / new_split if new_split == "test" else REAL / "needs_box"
+        if cond == NO_TAG:
+            new_split, dst_dir = NO_TAG, REAL / NO_TAG / bin_
+        elif box is not None:
+            new_split, dst_dir = "test", REAL / "images" / "test"
+        else:
+            new_split, dst_dir = "needs_box", REAL / "needs_box"
         dst_dir.mkdir(parents=True, exist_ok=True)
         (REAL / "labels" / "test" / (name[:-4] + ".txt")).unlink(missing_ok=True)
         if box is not None:
@@ -194,6 +244,8 @@ def label_photo(split, name, bin_, cond, item, box):
 
 
 def photo_path(split, name):
+    if split == NO_TAG:  # data/real/no_tag/<bin>/<name>
+        return next((REAL / NO_TAG).glob(f"*/{name}"), REAL / NO_TAG / name)
     return (REAL / "needs_box" if split == "needs_box" else REAL / "images" / split) / name
 
 
@@ -211,7 +263,10 @@ def stats():
     for r in rows:
         if r["split"] in ("test", "train", "val") and r["bin"] in counts:
             counts[r["bin"]] += 1
+    no_tag = {b: sum(r["split"] == NO_TAG and r["bin"] == b for r in rows) for b in BINS}
     return {"counts": counts,
+            "detected": detected,
+            "no_tag": no_tag,
             "training": sum(r["split"] in ("train", "val") for r in rows),
             "unlabeled": sum(r["bin"] == "unlabeled" for r in rows),
             "needs_box": sum(r["split"] == "needs_box" for r in rows),
@@ -273,8 +328,15 @@ class Handler(BaseHTTPRequestHandler):
                     pred["saved"] = save_pending(data, pred)
                     print(f"  not sure ({pred['src']}) -> saved test/{pred['saved']['file']}")
                 else:
+                    with file_lock:
+                        detected[pred["bin"]] += 1
                     print(f"  {pred['bin'].upper()} via {pred['src']} {pred['bin_conf']:.2f}")
                 self.send_json(pred)
+            elif u.path == "/api/confirm":  # a confident answer was right: keep it as a labeled photo
+                pred = json.loads(q.get("pred", "{}") or "{}")
+                row = save_confirmed(data, pred if isinstance(pred, dict) else {})
+                print(f"  confirmed -> saved test/{row['file']} ({row['bin']}, {row['condition']})")
+                self.send_json(row)
             elif u.path == "/api/pending":  # a confident answer was wrong
                 pred = json.loads(q.get("pred", "{}") or "{}")
                 row = save_pending(data, pred if isinstance(pred, dict) else {})
@@ -284,7 +346,7 @@ class Handler(BaseHTTPRequestHandler):
                 body = json.loads(data or b"{}")
                 row = label_photo(q.get("split", ""), q.get("file", ""), body.get("bin"), body.get("condition"),
                                   body.get("item", ""), body.get("box"))
-                where = "test" if row["split"] == "test" else "needs_box (no box)"
+                where = {"test": "test", NO_TAG: f"no_tag/{row['bin']}"}.get(row["split"], "needs_box (no box)")
                 print(f"  labeled {row['file']}: {row['bin']} / {row['condition']} -> {where}")
                 self.send_json(row)
             elif u.path == "/api/delete":

@@ -75,6 +75,7 @@
     padding: 10px; border-radius: 10px; cursor: pointer; text-align: left; }
   .chips button small { display: block; color: var(--muted); font-size: 12px; }
   .chips button.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+  .chips button.wide { grid-column: 1 / -1; }
   input[type=text] { width: 100%; background: var(--panel); border: 1px solid var(--line); color: var(--text);
     font: inherit; padding: 12px 14px; border-radius: 10px; outline: none; }
   input[type=text]:focus { border-color: var(--accent); }
@@ -154,6 +155,7 @@
       <button data-v="biotag_occluded">Occluded<small>partly covered</small></button>
       <button data-v="biotag_stained">Stained<small>food, liquid, dirt</small></button>
       <button data-v="biotag_damaged">Damaged<small>torn, crumpled, peeled</small></button>
+      <button data-v="no_tag" class="wide">No tag<small>item has no sticker: saved for the item model</small></button>
     </div>
 
     <div class="label">Item (optional)</div>
@@ -174,8 +176,12 @@
     </div>
   </div>
 
+  <div class="label">Detected this session</div>
+  <div class="tiles" id="detTiles"></div>
   <div class="label">Labeled photos</div>
   <div class="tiles" id="tiles"></div>
+  <div class="label">No-tag photos</div>
+  <div class="tiles" id="noTagTiles"></div>
   <div class="todo" id="todo"></div>
   <div class="label">Recent</div>
   <div class="recent" id="recent"></div>
@@ -325,7 +331,17 @@ $("file").addEventListener("change", async () => {
   detect(frameToCanvas(bmp, bmp.width, bmp.height));
 });
 
-$("right").addEventListener("click", () => { toast("Nice", true); show("camera"); });
+// Correct: keep the photo as a labeled one, with the detector's box and condition
+$("right").addEventListener("click", async () => {
+  try {
+    const p = current.pred;
+    const q = new URLSearchParams({ pred: JSON.stringify({ box: p.box, det_conf: p.det_conf, det_class: p.det_class,
+      bin: p.bin, src: p.src, bin_conf: p.bin_conf }) });
+    const row = await api("/api/confirm?" + q, { method: "POST", body: current.blob, headers: { "Content-Type": "image/jpeg" } });
+    toast(`Saved: ${row.bin}, ${nice(row.condition)}`, true);
+    show("camera"); refresh();
+  } catch (e) { toast("Save failed: " + e.message); }
+});
 $("wrong").addEventListener("click", async () => {
   try {
     const p = current.pred;
@@ -342,7 +358,9 @@ function openLabel(saved, pred, wasWrong = false) {
   current.box = pred?.box || null;
   wasWrong = wasWrong || ["TAG", "AI"].includes(pred?.src);  // reopened from Recent after tapping Wrong
   $("unsureTitle").textContent = wasWrong ? `Not ${pred.bin}?` : pred?.src === "UNSURE" ? "Not sure" : "No sticker found";
-  $("unsureSub").textContent = "Saved as test data. Pick the right bin and condition.";
+  $("unsureSub").textContent = pred?.src === "NO_TAG"
+    ? "Saved. Pick the bin, then the sticker condition, or No tag if the item has none."
+    : "Saved as test data. Pick the right bin and condition.";
   const g = [];
   if (pred?.bin) g.push(`model guessed ${pred.bin} (${pct(pred.bin_conf)})`);
   if (pred?.det_class) g.push(`sticker looked ${nice(pred.det_class)}`);
@@ -355,11 +373,16 @@ function openLabel(saved, pred, wasWrong = false) {
 
 function updateForm() {
   if (!current || current.mode !== "label") return;
-  $("boxText").innerHTML = current.box ? "<b>Box set</b> · drag again to redraw" : "No box yet · drag on the photo";
-  $("clearBox").hidden = !current.box;
+  const noTag = current.condition === "no_tag";
+  $("boxText").innerHTML = noTag ? "Not needed: the whole photo is kept"
+    : current.box ? "<b>Box set</b> · drag again to redraw" : "No box yet · drag on the photo";
+  $("clearBox").hidden = noTag || !current.box;
+  $("shot").classList.toggle("drawing", !noTag);
+  $("hint").textContent = noTag ? "" : "Drag on the photo to box the sticker";
+  $("hint").hidden = !$("hint").textContent;
   const ready = current.bin && current.condition;
   $("saveLabel").disabled = !ready;
-  $("saveLabel").textContent = current.box ? "Save label" : "Save without box";
+  $("saveLabel").textContent = noTag ? "Save no-tag photo" : current.box ? "Save label" : "Save without box";
 }
 
 for (const [id, key] of [["bin", "bin"], ["condition", "condition"]]) {
@@ -378,7 +401,8 @@ $("saveLabel").addEventListener("click", async () => {
     const q = new URLSearchParams({ split: s.split, file: s.file });
     const row = await api("/api/label?" + q, { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ bin: current.bin, condition: current.condition, item: $("item").value, box: current.box }) });
-    toast(row.split === "test" ? `Saved: ${row.bin}, ${nice(row.condition)}` : "Saved to needs_box (no box)", true);
+    toast(row.split === "test" ? `Saved: ${row.bin}, ${nice(row.condition)}`
+      : row.split === "no_tag" ? `Saved no-tag photo: ${row.bin}` : "Saved to needs_box (no box)", true);
     show("camera"); refresh();
   } catch (e) { toast("Save failed: " + e.message); }
 });
@@ -394,8 +418,11 @@ $("discard").addEventListener("click", async () => {
 /* ---------- stats + recent ---------- */
 async function refresh() {
   const s = await api("/api/stats");
-  $("tiles").innerHTML = ["recycle", "compost", "landfill"].map(b =>
-    `<div class="tile"><div class="n">${s.counts[b]}</div><div class="t"><span class="dot" style="background:${BIN_COLORS[b]}"></span>${b}</div></div>`).join("");
+  const tiles = (counts) => ["recycle", "compost", "landfill"].map(b =>
+    `<div class="tile"><div class="n">${counts[b]}</div><div class="t"><span class="dot" style="background:${BIN_COLORS[b]}"></span>${b}</div></div>`).join("");
+  $("detTiles").innerHTML = tiles(s.detected);
+  $("tiles").innerHTML = tiles(s.counts);
+  $("noTagTiles").innerHTML = tiles(s.no_tag);
   const todo = [];
   if (s.unlabeled) todo.push(`<b>${s.unlabeled}</b> waiting for a label (tap them below)`);
   if (s.needs_box) todo.push(`<b>${s.needs_box}</b> in needs_box without a sticker box`);
@@ -405,7 +432,7 @@ async function refresh() {
     <figure data-split="${r.split}" data-file="${r.file}">
       <img loading="lazy" src="/photos/${r.split}/${r.file}" alt="">
       ${r.bin === "unlabeled" ? '<span class="badge">label</span>' : r.split === "needs_box" ? '<span class="badge">no box</span>' : ""}
-      <figcaption>${r.bin === "unlabeled" ? "unlabeled" : `${r.bin} · ${nice(r.condition)}`}</figcaption>
+      <figcaption>${r.bin === "unlabeled" ? "unlabeled" : `${r.bin} · ${r.condition === "no_tag" ? "no tag" : nice(r.condition)}`}</figcaption>
     </figure>`).join("") : `<p class="empty">No photos yet.</p>`;
   window._recent = s.recent;
 }

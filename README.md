@@ -42,11 +42,13 @@ python capture_app/server.py      # then open the printed https://<pc-ip>:8000 o
 
 The phone shows the live camera. Point it at a BioTag and tap **Detect**: the PC runs the same steps as the bin (detector, then the tag's code, then the classifier) and shows RECYCLE, COMPOST or LANDFILL. The first visit shows a certificate warning, because the server uses a self-signed certificate (phones only allow the live camera over https). Tap Advanced, then Proceed.
 
-- **Confident answer:** tap **Correct** (nothing is saved) or **Wrong**.
+- **Confident answer:** tap **Correct** to keep the photo as a labeled one (the detector's box and sticker condition become its label), or **Wrong**.
 - **No sticker found, the classifier is unsure, or you tapped Wrong:** the photo is saved straight away to `data/real/images/test/`. Pick the right bin and sticker condition, and drag a box around the sticker if the detector didn't find one. The label file is written with your answers.
 - **No box:** the photo moves to `data/real/needs_box/` so the test set only holds labeled photos. Tap it under Recent later to add the box.
 
-Every photo is logged in `data/real/photos.csv` with its bin, condition, item and what the model predicted.
+- **Item with no BioTag at all:** pick the bin and **No tag**. The whole photo goes to `data/real/no_tag/<bin>/`, no box needed. That's the folder layout an item classifier (like the MobileNetV3 model) trains on; the sticker models never use these photos.
+
+The counters show detections since the server started, labeled photos per bin, and no-tag photos per bin. Every photo is logged in `data/real/photos.csv` with its bin, condition, item, what the model predicted, and `source` (`confirmed` for a Correct tap).
 
 ## Training on real photos
 
