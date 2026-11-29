@@ -36,6 +36,20 @@ def run(*args):
         sys.exit(p.returncode)
 
 
+def run_soft(*args):
+    """Like run(), but a failure is only logged: the night's training goes on."""
+    say("running: " + " ".join(args))
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
+    p = subprocess.Popen([sys.executable, *args], stdout=subprocess.PIPE,
+                         stderr=subprocess.STDOUT, env=env)
+    for raw in p.stdout:
+        sys.stdout.buffer.write(raw)
+        sys.stdout.flush()
+        LOG.write(raw.decode("utf-8", "replace"))
+        LOG.flush()
+    return p.wait()
+
+
 def hours_until(t):
     return (t - dt.datetime.now()).total_seconds() / 3600
 
@@ -58,6 +72,9 @@ if hours_until(end) > 8:
     sys.exit(1)
 
 run("scripts/make_synthetic.py", "--n", "20000")
+# The phone app runs on the Jetson: bring today's photos over first.
+if run_soft("scripts/pull_photos_jetson.py"):
+    say("JETSON: could not pull the phone app's photos; training on the photos already here")
 run("scripts/prepare_real.py")  # real phone photos -> train/val + classifier crops
 
 # leave about 50 min for the classifier and 10 min of slack for final checks
@@ -73,13 +90,5 @@ say("DONE: models/biotag_det.pt and models/biotag_cls.pt are ready")
 # Hand the new models to the Jetson: it builds TensorRT engines, tests them on the
 # real test photos and only switches the bin over if they're at least as good.
 # A failure here never undoes the training above.
-say("running: scripts/send_to_jetson.py")
-env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
-p = subprocess.Popen([sys.executable, "scripts/send_to_jetson.py"], stdout=subprocess.PIPE,
-                     stderr=subprocess.STDOUT, env=env)
-for raw in p.stdout:
-    sys.stdout.buffer.write(raw)
-    sys.stdout.flush()
-    LOG.write(raw.decode("utf-8", "replace"))
-    LOG.flush()
-say("JETSON: updated" if p.wait() == 0 else f"JETSON: hand-off failed (exit {p.returncode}); models are still on this PC")
+rc = run_soft("scripts/send_to_jetson.py")
+say("JETSON: updated" if rc == 0 else f"JETSON: hand-off failed (exit {rc}); models are still on this PC")

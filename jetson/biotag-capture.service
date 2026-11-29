@@ -1,0 +1,24 @@
+# The phone app (capture_app/server.py) as a systemd *user* service on the Jetson,
+# so it runs without the 3070 PC and comes back after a reboot.
+#
+# Install (as the biotag user, no sudo):
+#   mkdir -p ~/.config/systemd/user
+#   cp jetson/biotag-capture.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now biotag-capture
+# Once, with sudo, so it also runs when nobody is logged in:
+#   sudo loginctl enable-linger biotag
+# Logs: journalctl --user -u biotag-capture -f
+[Unit]
+Description=BioTag phone app (public mode, behind Tailscale Funnel)
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/repos/BioTag/biotag-vision
+Environment=BIOTAG_REAL_DIR=%h/biotag-data/real
+Environment=PYTHONUNBUFFERED=1
+ExecStart=%h/repos/BioTag/biotag-vision/.venv/bin/python capture_app/server.py --public --http --port 8000
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

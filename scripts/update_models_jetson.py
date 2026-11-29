@@ -14,7 +14,8 @@ models/incoming/ (scripts/send_to_jetson.py) and then runs this. Steps:
      plus detector speed on this Jetson.
   3. Keep the new engines if their score is >= the current score (or there are
      no current engines). The old ones are kept in models/previous/.
-  4. Restart the bin if it runs as the systemd service biotag-bin.
+  4. Restart the bin if it runs as the systemd service biotag-bin, and the
+     phone app if it runs as the user service biotag-capture.
 
 Every run appends a line to logs/model_updates.log. Engines are not tracked
 by git, so git pull keeps working.
@@ -26,6 +27,7 @@ by git, so git pull keeps working.
 import argparse
 import csv
 import json
+import os
 import shutil
 import subprocess
 import time
@@ -38,7 +40,8 @@ ROOT = Path(__file__).resolve().parent.parent
 MODELS = ROOT / "models"
 INCOMING = MODELS / "incoming"
 PREVIOUS = MODELS / "previous"
-REAL = ROOT / "data" / "real"
+PHONE_REAL = Path.home() / "biotag-data" / "real"  # where the phone app on the Jetson saves photos
+REAL = Path(os.environ.get("BIOTAG_REAL_DIR") or (PHONE_REAL if PHONE_REAL.exists() else ROOT / "data" / "real"))
 LOG = ROOT / "logs" / "model_updates.log"
 NAMES = {"det": "biotag_det", "cls": "biotag_cls"}
 BINS = ("recycle", "compost", "landfill")
@@ -140,10 +143,16 @@ def fmt(s):
 
 # ----------------------------------------------------------------- restart
 def restart_bin():
+    notes = []
+    if subprocess.run(["systemctl", "--user", "cat", "biotag-capture"], capture_output=True).returncode == 0:
+        r = subprocess.run(["systemctl", "--user", "restart", "biotag-capture"], capture_output=True, text=True)
+        notes.append("restarted the phone app" if r.returncode == 0 else f"could not restart the phone app: {r.stderr.strip()}")
     if subprocess.run(["systemctl", "cat", "biotag-bin"], capture_output=True).returncode != 0:
-        return "no biotag-bin service: restart the bin by hand to use the new engines"
-    r = subprocess.run(["sudo", "-n", "systemctl", "restart", "biotag-bin"], capture_output=True, text=True)
-    return "restarted biotag-bin" if r.returncode == 0 else f"could not restart biotag-bin: {r.stderr.strip()}"
+        notes.append("no biotag-bin service: restart the bin by hand to use the new engines")
+    else:
+        r = subprocess.run(["sudo", "-n", "systemctl", "restart", "biotag-bin"], capture_output=True, text=True)
+        notes.append("restarted biotag-bin" if r.returncode == 0 else f"could not restart biotag-bin: {r.stderr.strip()}")
+    return "; ".join(notes)
 
 
 def main():

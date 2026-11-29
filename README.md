@@ -70,6 +70,17 @@ Funnel has to be turned on once in the Tailscale admin console. In public mode:
 
 GreenPT's bins can be wrong, so check the `source = greenpt` photos before training an item classifier on them.
 
+### Running the app on the Jetson (no PC needed)
+
+The public app runs on the Jetson as the systemd user service `biotag-capture` ([jetson/biotag-capture.service](jetson/biotag-capture.service)), behind `tailscale funnel --bg 8000`. It uses the Jetson's TensorRT engines and saves photos to `~/biotag-data/real` on the Jetson. It keeps running when the PC is off and starts again after a reboot.
+
+Each night `train_overnight.py` first runs `scripts/pull_photos_jetson.py`, which sorts the Jetson's labeled photos into train/val/test and copies them into this PC's `data/real/`. Photos deleted in the app on the Jetson are not deleted on the PC. After the morning model update, the app restarts with the new engines.
+
+```bash
+systemctl --user status biotag-capture       # on the Jetson
+journalctl --user -u biotag-capture -f       # its log
+```
+
 ## Training on real photos
 
 ```bash

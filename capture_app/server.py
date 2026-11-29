@@ -700,13 +700,19 @@ def user_env(name):
         return ""
 
 
+def model_path(stem):
+    """The TensorRT engine when there is one (the Jetson builds them), else the .pt file."""
+    engine = ROOT / "models" / f"{stem}.engine"
+    return str(engine if engine.exists() else ROOT / "models" / f"{stem}.pt")
+
+
 def main():
     global pipe, greenpt
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--http", action="store_true", help="plain http instead of https")
-    ap.add_argument("--det", default=str(ROOT / "models" / "biotag_det.pt"))
-    ap.add_argument("--cls", default=str(ROOT / "models" / "biotag_cls.pt"))
+    ap.add_argument("--det", default=model_path("biotag_det"), help="default: the .engine if there is one (Jetson), else the .pt")
+    ap.add_argument("--cls", default=model_path("biotag_cls"))
     ap.add_argument("--det-conf", type=float, default=0.40, help="same as run_bin.py")
     ap.add_argument("--cls-conf", type=float, default=0.65, help="below this the answer counts as unsure")
     ap.add_argument("--public", action="store_true", help="visitors can only scan; admin link needed for the rest")

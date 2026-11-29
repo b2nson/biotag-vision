@@ -145,6 +145,8 @@ def main():
     ap.add_argument("--val", type=float, default=0.15, help="share moved to val (the rest stay test)")
     ap.add_argument("--repeat", type=int, default=10, help="copies of each real crop in the classifier data")
     ap.add_argument("--no-split", action="store_true", help="don't move photos, only rebuild the crops")
+    ap.add_argument("--split-only", action="store_true",
+                    help="only move photos, no crops (the Jetson runs this on the phone app's photos)")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 
@@ -160,6 +162,8 @@ def main():
         if rows and not args.dry_run and (moved["train"] or moved["val"]):
             write_rows(csv_path, rows, fields)
 
+    if args.split_only:
+        return
     if args.dry_run:
         print("dry run: nothing was changed (classifier crops are rebuilt after the split on a real run)")
         return
