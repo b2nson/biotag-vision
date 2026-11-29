@@ -113,6 +113,41 @@
     color: var(--text); font: inherit; font-size: 15px; cursor: pointer; }
   .menu button:hover { background: var(--line); }
   .menu button span { color: var(--accent); font-weight: 700; }
+  .histhead { display: flex; align-items: center; gap: 12px; margin: 4px 0 12px; }
+  .histhead h2 { font-size: 22px; margin: 0; }
+  input[type=search] { width: 100%; background: var(--panel); border: 1px solid var(--line); color: var(--text);
+    border-radius: 999px; padding: 11px 16px; font: inherit; font-size: 15px; outline: none; }
+  input[type=search]:focus { border-color: var(--accent); }
+  .filters { display: flex; gap: 8px; overflow-x: auto; padding: 12px 0 4px; scrollbar-width: none; }
+  .filters button { flex: none; border: 0; border-radius: 8px; padding: 7px 12px; background: var(--panel);
+    color: var(--text); font: inherit; font-size: 14px; cursor: pointer; }
+  .filters button.on { background: var(--text); color: var(--bg); }
+  .filters button span { color: var(--accent); font-weight: 700; }
+  .filters button.on span { color: inherit; }
+  .day { font-size: 17px; font-weight: 700; margin: 20px 0 6px; }
+  .htable { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 13px; }
+  .htable th { text-align: left; font-weight: 500; font-size: 11px; text-transform: uppercase; letter-spacing: .06em;
+    color: var(--muted); padding: 4px 6px; border-bottom: 1px solid var(--line); }
+  .htable td { padding: 6px; border-bottom: 1px solid var(--line); vertical-align: middle; overflow: hidden; text-overflow: ellipsis; }
+  .htable tbody tr { cursor: pointer; }
+  .htable tbody tr:hover { background: var(--panel); }
+  .htable .c-img { width: 70px; padding-left: 0; }
+  .htable .c-bin { width: 80px; }
+  .htable .c-time { width: 70px; color: var(--muted); white-space: nowrap; font-size: 12px; text-overflow: clip; }
+  .htable .c-x { width: 30px; padding: 0; text-align: right; }
+  .htable img { width: 64px; height: 50px; object-fit: cover; border-radius: 6px; display: block; background: var(--panel); }
+  .htable .title { font-weight: 600; font-size: 14px; line-height: 1.25; text-transform: capitalize; overflow-wrap: anywhere;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .htable .meta { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .htable .bin { display: flex; align-items: center; gap: 6px; text-transform: capitalize; }
+  .tag { display: inline-block; margin-top: 3px; font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: 4px;
+    color: #1a1406; background: var(--accent); }
+  .tag.dim { color: var(--muted); background: var(--line); }
+  .xbtn { width: 30px; height: 30px; border: 0; border-radius: 50%; background: none; color: var(--muted);
+    font-size: 18px; line-height: 1; cursor: pointer; }
+  .xbtn:hover { background: var(--line); color: var(--text); }
+  .histempty { color: var(--muted); text-align: center; padding: 40px 0; font-size: 14px; }
+  .histmore { width: 100%; margin-top: 14px; padding: 12px; }
   .histbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 12px;
     font-size: 14px; color: var(--muted); }
 </style>
@@ -125,11 +160,31 @@
       <span id="conn"></span>
       <button class="menubtn" id="menuBtn" aria-label="Menu" aria-expanded="false" hidden><i></i><i></i><i></i></button>
       <div class="menu" id="menu" hidden>
-        <button id="historyBtn">History <span id="historyCount"></span></button>
+        <button id="historyBtn">History</button>
       </div>
     </div>
   </header>
 
+  <!-- History: every saved photo, newest first, grouped by day -->
+  <section id="historyView" hidden>
+    <div class="histhead">
+      <button class="ghost" id="histBack">← Back</button>
+      <h2>History</h2>
+    </div>
+    <input type="search" id="histSearch" placeholder="Search by item" autocomplete="off">
+    <div class="filters" id="histFilters">
+      <button data-f="all" class="on">All</button>
+      <button data-f="work">Needs work <span id="workCount"></span></button>
+      <button data-f="recycle">Recycle</button>
+      <button data-f="compost">Compost</button>
+      <button data-f="landfill">Landfill</button>
+      <button data-f="no_tag">No tag</button>
+    </div>
+    <div id="histList"></div>
+    <button class="secondary histmore" id="histMore" hidden>Show more</button>
+  </section>
+
+  <div id="scanView">
   <div class="viewer" id="viewer">
     <video id="video" playsinline muted autoplay></video>
     <canvas id="shot" hidden></canvas>
@@ -161,7 +216,7 @@
 
   <!-- result: not sure -> label it -->
   <div id="labelForm" hidden>
-    <div class="histbar" id="histBar" hidden><span id="histPos"></span><button class="ghost" id="histDone">Done</button></div>
+    <div class="histbar" id="histBar" hidden><span id="histPos"></span><button class="ghost" id="histDone">← Back to History</button></div>
     <div class="verdict unsure" id="unsureBox">
       <div class="big" id="unsureTitle">Couldn't tell</div>
       <div class="sub" id="unsureSub">Saved as test data. What is it?</div>
@@ -210,6 +265,7 @@
   <div class="tiles" id="noTagTiles"></div>
   <div class="todo" id="todo"></div>
   </div>
+  </div>
 </main>
 <div class="toast" id="toast"></div>
 
@@ -219,7 +275,7 @@ const BIN_COLORS = { recycle: "var(--recycle)", compost: "var(--compost)", landf
 let stream = null;
 let current = null;   // { canvas, blob, pred, saved, box, bin, condition }
 let ADMIN = true;     // from /api/config: visitors in public mode can only scan
-let waiting = null;   // History: { list, i } while stepping through photos missing a label or a box
+let fromHistory = false;  // the label form was opened from a History row: go back there after saving
 
 /* ---------- helpers ---------- */
 function toast(msg, ok = false) {
@@ -247,8 +303,9 @@ function show(mode) {  // camera | sure | label
   $("hint").textContent = cam ? (stream ? (ADMIN ? "Point at the BioTag sticker" : "Point at the trash item") : "")
     : mode === "label" ? "Drag on the photo to box the sticker" : "";
   $("hint").hidden = !$("hint").textContent;
-  if (cam) { current = null; waiting = null; window.scrollTo({ top: 0, behavior: "smooth" }); }
-  $("histBar").hidden = !waiting;
+  if (cam) { current = null; fromHistory = false; window.scrollTo({ top: 0, behavior: "smooth" }); }
+  $("historyView").hidden = mode !== "history"; $("scanView").hidden = mode === "history";
+  $("histBar").hidden = !fromHistory;
 }
 
 /* ---------- camera ---------- */
@@ -453,7 +510,7 @@ $("saveLabel").addEventListener("click", async () => {
       body: JSON.stringify({ bin: current.bin, condition: current.condition, item: $("item").value, box: current.box }) });
     toast(row.split === "test" ? `Saved: ${row.bin}, ${nice(row.condition)}`
       : row.split === "no_tag" ? `Saved no-tag photo: ${row.bin}` : "Saved to needs_box (no box)", true);
-    refresh(); if (waiting) nextWaiting(); else show("camera");
+    refresh(); if (fromHistory) openHistory(); else show("camera");
   } catch (e) { toast("Save failed: " + e.message); }
 });
 
@@ -461,7 +518,7 @@ $("discard").addEventListener("click", async () => {
   const s = current.saved;
   try {
     await api("/api/delete?" + new URLSearchParams({ split: s.split, file: s.file }), { method: "POST" });
-    toast("Photo deleted", true); refresh(); if (waiting) nextWaiting(); else show("camera");
+    toast("Photo deleted", true); refresh(); if (fromHistory) openHistory(); else show("camera");
   } catch (e) { toast("Delete failed: " + e.message); }
 });
 
@@ -479,9 +536,7 @@ async function refresh() {
   $("tiles").innerHTML = tiles(s.counts);
   $("noTagTiles").innerHTML = tiles(s.no_tag);
   const todo = [];
-  const nWaiting = s.unlabeled + s.needs_box;
-  $("historyCount").textContent = nWaiting ? `(${nWaiting})` : "";
-  if (s.unlabeled) todo.push(`<b>${s.unlabeled}</b> waiting for a label (open History in the ☰ menu)`);
+  if (s.unlabeled) todo.push(`<b>${s.unlabeled}</b> waiting for a label (☰ → History → Needs work)`);
   if (s.needs_box) todo.push(`<b>${s.needs_box}</b> in needs_box without a sticker box`);
   if (s.training) todo.push(`${s.training} moved to training by prepare_real.py`);
   if (s.greenpt_saved) todo.push(`${s.greenpt_saved} no-tag photos labeled by GreenPT (check them)`);
@@ -493,36 +548,128 @@ function setMenu(open) { $("menu").hidden = !open; $("menuBtn").setAttribute("ar
 $("menuBtn").addEventListener("click", (e) => { e.stopPropagation(); setMenu($("menu").hidden); });
 document.addEventListener("click", (e) => { if (!e.target.closest("#menu")) setMenu(false); });
 
-// History: step through the photos still missing a label or a sticker box, oldest first
-$("historyBtn").addEventListener("click", async () => {
-  setMenu(false);
-  try {
-    const list = await api("/api/waiting");
-    if (!list.length) return toast("Nothing waiting: every photo has a label and a box", true);
-    waiting = { list, i: 0 };
-    openWaiting();
-  } catch (e) { toast("History failed: " + e.message); }
+// History: every saved photo, newest first, as a table per day (like a watch history)
+const H = { rows: [], filter: "all", query: "", shown: 50, scroll: 0 };
+const PAGE = 50;
+const needsWork = (r) => r.bin === "unlabeled" || r.split === "needs_box";
+const editable = (r) => ["test", "needs_box", "no_tag"].includes(r.split);  // train/val belong to prepare_real.py
+
+$("historyBtn").addEventListener("click", () => { setMenu(false); H.shown = PAGE; H.scroll = 0; openHistory(); });
+$("histBack").addEventListener("click", () => show("camera"));
+$("histDone").addEventListener("click", () => openHistory());
+
+async function openHistory() {
+  fromHistory = false;
+  show("history");
+  try { H.rows = await api("/api/history"); }
+  catch (e) { toast("History failed: " + e.message); }
+  renderHistory();
+  window.scrollTo({ top: H.scroll });
+}
+
+function dayLabel(d) {
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const day = new Date(d); day.setHours(0, 0, 0, 0);
+  const ago = Math.round((today - day) / 864e5);
+  if (ago === 0) return "Today";
+  if (ago === 1) return "Yesterday";
+  if (ago < 7) return day.toLocaleDateString(undefined, { weekday: "long" });
+  return day.toLocaleDateString(undefined, { month: "short", day: "numeric",
+    ...(day.getFullYear() !== today.getFullYear() && { year: "numeric" }) });
+}
+
+function historyMatches(r) {
+  const f = H.filter;
+  if (f === "work" && !needsWork(r)) return false;
+  if (f === "no_tag" && r.split !== "no_tag") return false;
+  if (["recycle", "compost", "landfill"].includes(f) && r.bin !== f) return false;
+  const q = H.query.trim().toLowerCase();
+  return !q || `${r.item} ${r.bin} ${nice(r.condition)}`.toLowerCase().replace(/-/g, " ").includes(q);
+}
+
+function historyRow(r, i) {
+  const unl = r.bin === "unlabeled";
+  const title = unl ? "Not labeled yet" : r.item && r.item !== "item" ? r.item.replace(/-/g, " ") : "No item name";
+  const cond = r.condition === "no_tag" ? "no tag" : nice(r.condition);
+  const tag = unl ? '<span class="tag">Needs label</span>'
+    : r.split === "needs_box" ? '<span class="tag">Needs box</span>'
+    : !editable(r) ? '<span class="tag dim">In training</span>'
+    : r.source === "greenpt" ? '<span class="tag dim">GreenPT</span>' : "";
+  const t = r.taken_at ? new Date(r.taken_at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : "";
+  return `<tr data-i="${i}">
+    <td class="c-img"><img loading="lazy" src="/photos/${esc(r.split)}/${esc(r.file)}?thumb=1" alt=""></td>
+    <td><div class="title">${esc(title)}</div><div class="meta">${esc(cond)}</div>${tag}</td>
+    <td class="c-bin">${unl ? '<span class="meta">—</span>'
+      : `<span class="bin"><span class="dot" style="background:${BIN_COLORS[r.bin] || "var(--muted)"}"></span>${esc(r.bin)}</span>`}</td>
+    <td class="c-time">${esc(t)}</td>
+    <td class="c-x">${editable(r) ? '<button class="xbtn" data-del aria-label="Delete photo" title="Delete">×</button>' : ""}</td>
+  </tr>`;
+}
+
+function renderHistory() {
+  const work = H.rows.filter(needsWork).length;
+  $("workCount").textContent = work ? `(${work})` : "";
+  const list = H.rows.map((r, i) => [r, i]).filter(([r]) => historyMatches(r));
+  const page = list.slice(0, H.shown);
+  let html = "", day = null;
+  for (const [r, i] of page) {
+    const d = r.taken_at ? dayLabel(r.taken_at) : "Unknown date";
+    if (d !== day) {
+      if (day !== null) html += "</tbody></table>";
+      html += `<div class="day">${esc(d)}</div><table class="htable"><thead><tr>
+        <th class="c-img">Photo</th><th>Item</th><th class="c-bin">Bin</th><th class="c-time">Time</th><th class="c-x"></th>
+        </tr></thead><tbody>`;
+      day = d;
+    }
+    html += historyRow(r, i);
+  }
+  if (day !== null) html += "</tbody></table>";
+  $("histList").innerHTML = html || `<p class="histempty">${H.rows.length ? "No photos match." : "No photos yet."}</p>`;
+  $("histMore").hidden = list.length <= H.shown;
+  $("histMore").textContent = `Show more (${list.length - H.shown} left)`;
+}
+
+$("histMore").addEventListener("click", () => { H.shown += PAGE; renderHistory(); });
+$("histSearch").addEventListener("input", (e) => { H.query = e.target.value; H.shown = PAGE; renderHistory(); });
+$("histFilters").addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  H.filter = b.dataset.f; H.shown = PAGE;
+  $("histFilters").querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b));
+  renderHistory();
 });
 
-async function openWaiting() {
-  const r = waiting.list[waiting.i];
+$("histList").addEventListener("click", async (e) => {
+  const tr = e.target.closest("tr[data-i]"); if (!tr) return;
+  const r = H.rows[+tr.dataset.i];
+  if (e.target.closest("[data-del]")) {
+    if (!confirm("Delete this photo? This can't be undone.")) return;
+    try {
+      await api("/api/delete?" + new URLSearchParams({ split: r.split, file: r.file }), { method: "POST" });
+      H.rows.splice(+tr.dataset.i, 1); renderHistory(); refresh(); toast("Photo deleted", true);
+    } catch (err) { toast("Delete failed: " + err.message); }
+    return;
+  }
+  if (!editable(r)) return toast("This photo has moved to training and can't be changed here");
+  H.scroll = window.scrollY;
   try {
     const img = new Image(); img.src = `/photos/${r.split}/${r.file}`;
     await img.decode();
     current = { canvas: frameToCanvas(img, img.naturalWidth, img.naturalHeight), box: null };
-  } catch (e) { toast("Couldn't open " + r.file); return nextWaiting(); }
-  openLabel(r, { bin: r.pred_bin, bin_conf: +r.pred_conf || 0, det_class: r.det_class, src: r.pred_src, box: null });
-  $("histPos").textContent = `Waiting photo ${waiting.i + 1} of ${waiting.list.length}`
-    + (r.split === "needs_box" ? " · needs a box" : "");
-  window.scrollTo({ top: 0, behavior: "smooth" });
-}
-
-function nextWaiting() {
-  if (++waiting.i < waiting.list.length) return openWaiting();
-  show("camera"); toast("All waiting photos done", true);
-}
-
-$("histDone").addEventListener("click", () => { show("camera"); refresh(); });
+  } catch (err) { return toast("Couldn't open that photo"); }
+  fromHistory = true;
+  openLabel(r, { bin: r.pred_bin, bin_conf: +r.pred_conf || 0, det_class: r.det_class, src: r.pred_src, box: r.box || null });
+  if (r.bin !== "unlabeled") {  // already labeled: start from its current answers
+    $("unsureTitle").textContent = "Edit label";
+    $("unsureSub").textContent = "Change anything, then save.";
+    current.bin = r.bin; current.condition = r.condition;
+    $("item").value = r.item && r.item !== "item" ? r.item.replace(/-/g, " ") : "";
+    document.querySelectorAll("#bin button").forEach(b => b.classList.toggle("on", b.dataset.v === r.bin));
+    document.querySelectorAll("#condition button").forEach(b => b.classList.toggle("on", b.dataset.v === r.condition));
+    updateForm();
+  }
+  $("histPos").textContent = r.split === "needs_box" ? "Needs a sticker box" : r.bin === "unlabeled" ? "Needs a label" : "";
+  window.scrollTo({ top: 0 });
+});
 
 (async () => {
   try {

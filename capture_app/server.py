@@ -460,6 +460,21 @@ def photo_path(split, name):
     return (REAL / "needs_box" if split == "needs_box" else REAL / "images" / split) / name
 
 
+THUMB_W = 240  # History list thumbnails: small, so the list loads fast on a phone
+
+
+def thumbnail(path: Path) -> bytes:
+    import cv2
+    import numpy as np
+    img = cv2.imdecode(np.fromfile(str(path), np.uint8), cv2.IMREAD_COLOR)
+    if img is None:
+        raise ValueError
+    h, w = img.shape[:2]
+    if w > THUMB_W:
+        img = cv2.resize(img, (THUMB_W, round(h * THUMB_W / w)), interpolation=cv2.INTER_AREA)
+    return cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
+
+
 def delete_photo(split, name):
     check_name(split, name)
     with file_lock:
@@ -546,8 +561,16 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"admin": self.is_admin(), "public": CFG["public"], "greenpt": greenpt is not None})
         elif u.path == "/api/stats":
             self.send_json(stats(self.is_admin()))
-        elif u.path == "/api/waiting" and self.is_admin():  # photos still missing a label or a box, oldest first
-            self.send_json([r for r in read_rows() if r["bin"] == "unlabeled" or r["split"] == "needs_box"])
+        elif u.path == "/api/history" and self.is_admin():  # every saved photo, newest first
+            rows = sorted(read_rows(), key=lambda r: r.get("taken_at") or "", reverse=True)
+            for r in rows:  # the saved sticker box, so editing a label keeps it
+                lbl = REAL / "labels" / "test" / (r["file"][:-4] + ".txt")
+                if r["split"] == "test" and lbl.exists():
+                    try:
+                        r["box"] = [float(v) for v in lbl.read_text().split()[1:5]]
+                    except ValueError:
+                        pass
+            self.send_json(rows)
         elif u.path.startswith("/photos/") and self.is_admin():
             parts = u.path.split("/")
             try:
@@ -558,7 +581,8 @@ class Handler(BaseHTTPRequestHandler):
                 p = photo_path(parts[2], parts[3])
                 if not p.exists():
                     raise ValueError
-                self.send_body(p.read_bytes(), "image/jpeg", cache="private, max-age=3600")
+                data = thumbnail(p) if "thumb" in q else p.read_bytes()
+                self.send_body(data, "image/jpeg", cache="private, max-age=3600")
             except (ValueError, IndexError):
                 self.send_error(404)
         else:
