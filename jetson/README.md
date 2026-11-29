@@ -82,9 +82,11 @@ you present it.
 - Servo angles, pins and timings are starting values.
 
 **Assumptions to confirm with the team:**
-- The BioTag sticker is treated as a QR code containing `BT1:<id>:<material>:<bin>`.
-  If Benson's BioTag uses a different code or app, change `parse_payload` and
-  `TagReader._decode` in `jetson/biotag/tag_reader.py`; nothing else depends on it.
+- The BioTag sticker is a QR code holding an Rcycl product code such as
+  `BT-BOTL-0101`, the code the Rcycl phone app (https://rcycl-app.pages.dev/)
+  scans. The bin comes from `jetson/biotag/rcycl_codes.json`, a copy of Rcycl's
+  own table. When a code is added to Rcycl, add it there too; until then that tag
+  is treated as unreadable and the vision fallback decides.
 - No trained vision model is included. Until you train one the system runs
   tag-only and sends anything untagged to landfill after 3 seconds.
 

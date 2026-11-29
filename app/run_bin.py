@@ -21,6 +21,7 @@ Keys: q / Esc quit, r reset counters, f toggle fullscreen.
 """
 import argparse
 import csv
+import json
 import time
 from collections import Counter, deque
 from datetime import datetime
@@ -34,6 +35,9 @@ CONDITIONS = ["clean", "occluded", "stained", "damaged"]
 # BGR colours for the screen
 BIN_COLORS = {"recycle": (200, 120, 30), "compost": (60, 160, 60), "landfill": (110, 110, 110)}
 BIN_BYTES = {"recycle": b"R", "compost": b"C", "landfill": b"T"}
+# Rcycl product code -> bin. Same table the Jetson app uses, copied from the Rcycl phone app.
+RCYCL_CODES = Path(__file__).resolve().parents[1] / "jetson" / "biotag" / "rcycl_codes.json"
+LETTER_TO_BIN = {"R": "recycle", "C": "compost", "L": "landfill"}
 
 
 # ----------------------------------------------------------------- helpers
@@ -67,9 +71,26 @@ def decode_tag(crop, qr):
         return None
 
 
-def bin_from_payload(payload, bins):
-    """Map decoded tag text to a bin. Suggested tag format: BIOTAG:RECYCLE:<product_id>."""
+def load_rcycl_codes(path):
+    """Rcycl product code (e.g. BT-BOTL-0101) -> bin name. Empty if the file is missing."""
+    p = Path(path)
+    if not p.exists():
+        print(f"warning: {p} not found; Rcycl tags will go to the classifier")
+        return {}
+    data = json.loads(p.read_text(encoding="utf-8"))
+    return {k.upper(): LETTER_TO_BIN[v["bin"].upper()] for k, v in data.items() if not k.startswith("_")}
+
+
+def bin_from_payload(payload, bins, codes=None):
+    """Map decoded tag text to a bin.
+
+    Real stickers hold an Rcycl product code (BT-BOTL-0101), looked up the way the
+    Rcycl app does it. The older BIOTAG:RECYCLE:<id> demo format still works.
+    """
     up = payload.upper()
+    hit = (codes or {}).get("".join(up.split()))
+    if hit:
+        return hit
     for b in bins:
         if b.upper() in up:
             return b
@@ -163,6 +184,7 @@ def main():
     ap.add_argument("--det", default="models/biotag_det.engine")
     ap.add_argument("--cls", default="models/biotag_cls.engine")
     ap.add_argument("--bins", default="models/bins.txt")
+    ap.add_argument("--codes", default=str(RCYCL_CODES), help="Rcycl product code table (JSON)")
     ap.add_argument("--source", default="0", help="camera index, video file, or image")
     ap.add_argument("--width", type=int, default=1280)
     ap.add_argument("--height", type=int, default=800)
@@ -185,6 +207,7 @@ def main():
     bins = Path(args.bins).read_text().split() if Path(args.bins).exists() else ["compost", "landfill", "recycle"]
     det = YOLO(args.det, task="detect")
     cls = YOLO(args.cls, task="classify")
+    codes = load_rcycl_codes(args.codes)
     qr = cv2.QRCodeDetector()
     ser = Serial(args.serial, args.baud)
 
@@ -236,7 +259,7 @@ def main():
             pad = int(0.08 * max(x2 - x1, y2 - y1))
             crop = frame[max(0, y1 - pad):y2 + pad, max(0, x1 - pad):x2 + pad]
             payload = None if args.no_decode else decode_tag(crop, qr)
-            tag_bin = bin_from_payload(payload, bins) if payload else None
+            tag_bin = bin_from_payload(payload, bins, codes) if payload else None
             if tag_bin:
                 d.update(bin=tag_bin, src="TAG", bin_conf=1.0, payload=payload)
             else:

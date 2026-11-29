@@ -1,0 +1,16 @@
+{
+  "_source": "Copied from the Rcycl app (https://rcycl-app.pages.dev/app.js, ITEMS + RULESET) on 2026-11-28. When a code is added to Rcycl, add it here too. bin: R recycle, C compost, L landfill. Rcycl's 'Others' bin has no lid here, so it maps to L, as Rcycl itself advises. material is a code from materials.json.",
+  "BT-BOTL-0101": {"name": "Plastic bottles",            "material": "PLASTIC", "bin": "R"},
+  "BT-NAPK-0102": {"name": "Napkins / paper towels",     "material": "FIBER",   "bin": "C"},
+  "BT-PCTR-0103": {"name": "Plastic containers",         "material": "PLASTIC", "bin": "R"},
+  "BT-TOUT-0104": {"name": "Takeout containers (fiber)", "material": "FIBER",   "bin": "C"},
+  "BT-MCAN-0105": {"name": "Metal cans",                 "material": "METAL",   "bin": "R"},
+  "BT-OTHR-0106": {"name": "Not listed",                 "material": "UNKNOWN", "bin": "L"},
+  "BT-LAND-0107": {"name": "Wrappers & lined cups",      "material": "MIXED",   "bin": "L"},
+  "BT-AQUA-0001": {"name": "Aquafina 20 oz bottle",      "material": "PET",     "bin": "R"},
+  "BT-TAPA-0002": {"name": "Tapatio 5 oz hot sauce",     "material": "GLASS",   "bin": "R"},
+  "BT-GLBE-0003": {"name": "GloryBee honey",             "material": "PLASTIC", "bin": "R"},
+  "BT-NVAL-0004": {"name": "Nature Valley bar",          "material": "MIXED",   "bin": "L"},
+  "BT-CHTO-0005": {"name": "Cheetos Crunchy",            "material": "MIXED",   "bin": "L"},
+  "BT-CELS-0007": {"name": "Celsius 12 oz can",          "material": "ALU",     "bin": "R"}
+}

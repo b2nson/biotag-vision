@@ -4,7 +4,10 @@ ASSUMPTION: the BioTag sticker is a QR code whose text is
 
     BT1:<item_id>:<material>:<bin>        e.g.  BT1:000123:PET:R
 
-The printed stickers in assets/stickers/ (BIOTAG:<BIN>:<item_id>) are also accepted.
+The real BioTag stickers hold an Rcycl product code (e.g. BT-BOTL-0101), the same
+code the Rcycl phone app scans. It is looked up in rcycl_codes.json, a copy of
+Rcycl's own table, so the bin agrees with what the app tells people. The demo
+format BIOTAG:<BIN>:<item_id> is also accepted.
 
 If your real BioTag uses a different symbology or payload, only `parse_payload`
 and `TagReader._decode` need to change; the rest of the system uses `Tag`.
@@ -16,7 +19,10 @@ take over and the screen can say why.
 """
 from __future__ import annotations
 
-from typing import Iterator, Optional, Tuple
+import json
+from functools import lru_cache
+from pathlib import Path
+from typing import Dict, Iterator, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -33,12 +39,26 @@ def make_payload(item_id: str, material: str, bin_id: str, prefix: str = "BT1") 
     return f"{prefix}:{item_id}:{material.upper()}:{bin_id.upper()}"
 
 
-# The printed stickers in assets/stickers/ use a shorter payload: BIOTAG:<BIN>:<item_id>
-# e.g. BIOTAG:COMPOST:001000. It names the bin but not the material.
+# Old demo stickers: BIOTAG:<BIN>:<item_id>, e.g. BIOTAG:COMPOST:001000.
 _STICKER_BINS = {"RECYCLE": "R", "COMPOST": "C", "LANDFILL": "L"}
+
+RCYCL_CODES_PATH = Path(__file__).with_name("rcycl_codes.json")
+
+
+@lru_cache(maxsize=None)
+def load_rcycl_codes(path: Path = RCYCL_CODES_PATH) -> Dict[str, dict]:
+    """Rcycl product code -> {name, material, bin}. Keys are upper case."""
+    with open(path, "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+    return {k.upper(): v for k, v in data.items() if not k.startswith("_")}
 
 
 def parse_payload(text: str, prefix: str = "BT1") -> Optional[Tag]:
+    # Rcycl product code, normalised the way the Rcycl app does it
+    code = "".join(text.split()).upper()
+    entry = load_rcycl_codes().get(code)
+    if entry:
+        return Tag(item_id=code, material=entry["material"].upper(), bin=entry["bin"].upper(), raw=text.strip())
     parts = text.strip().split(":")
     if len(parts) == 3 and parts[0].upper() == "BIOTAG":
         bin_name, item_id = parts[1].upper(), parts[2]

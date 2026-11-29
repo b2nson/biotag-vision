@@ -206,3 +206,39 @@ def test_printed_sticker_payloads_are_accepted():
     assert parse_payload("BIOTAG:RECYCLE:001000").bin == "R"
     assert parse_payload("BIOTAG:LANDFILL:001000").bin == "L"
     assert parse_payload("BIOTAG:NOPE:001000") is None
+
+
+@pytest.mark.parametrize("code,bin_id,material", [
+    ("BT-BOTL-0101", "R", "PLASTIC"), ("BT-NAPK-0102", "C", "FIBER"), ("BT-PCTR-0103", "R", "PLASTIC"),
+    ("BT-TOUT-0104", "C", "FIBER"), ("BT-MCAN-0105", "R", "METAL"), ("BT-OTHR-0106", "L", "UNKNOWN"),
+    ("BT-LAND-0107", "L", "MIXED"), ("BT-CHTO-0005", "L", "MIXED"), ("bt-aqua-0001 ", "R", "PET"),
+])
+def test_rcycl_codes_map_to_bins(code, bin_id, material):
+    t = parse_payload(code)
+    assert (t.bin, t.material, t.item_id) == (bin_id, material, code.strip().upper())
+
+
+def test_unknown_rcycl_code_is_rejected():
+    assert parse_payload("BT-ZZZZ-9999") is None
+
+
+def test_every_rcycl_material_is_in_materials_db():
+    from biotag.materials import Materials
+    from biotag.tag_reader import load_rcycl_codes
+    m = Materials()
+    for code, e in load_rcycl_codes().items():
+        assert m.known(e["material"]), code
+        assert e["bin"] in ("R", "C", "L"), code
+
+
+def test_real_sticker_images_read_to_the_right_bin():
+    import glob
+    from pathlib import Path
+    stickers = sorted(glob.glob(str(Path(__file__).resolve().parents[2] / "assets" / "stickers" / "*" / "*.png")))
+    if not stickers:
+        pytest.skip("no sticker images")
+    reader, want = TagReader(), {"recycle": "R", "compost": "C", "landfill": "L"}
+    for p in stickers:
+        read = reader.read(cv2.imread(p))
+        assert read.tag is not None, p
+        assert read.tag.bin == want[Path(p).parent.name], p
