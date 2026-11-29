@@ -484,8 +484,7 @@ def stats(admin=True):
             "no_tag": no_tag,
             "training": sum(r["split"] in ("train", "val") for r in rows),
             "unlabeled": sum(r["bin"] == "unlabeled" for r in rows),
-            "needs_box": sum(r["split"] == "needs_box" for r in rows),
-            "recent": rows[-12:][::-1]}
+            "needs_box": sum(r["split"] == "needs_box" for r in rows)}
 
 
 # ------------------------------------------------------------------ server

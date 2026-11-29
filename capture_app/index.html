@@ -92,14 +92,6 @@
   .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
   .todo { font-size: 13px; color: var(--muted); margin-top: 8px; }
   .todo b { color: var(--accent); }
-  .recent { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
-  .recent figure { margin: 0; position: relative; aspect-ratio: 3/4; border-radius: 8px; overflow: hidden; background: var(--panel); cursor: pointer; }
-  .recent img { width: 100%; height: 100%; object-fit: cover; display: block; }
-  .recent figcaption { position: absolute; left: 0; right: 0; bottom: 0; padding: 3px 5px; font-size: 11px;
-    background: linear-gradient(transparent, rgba(0,0,0,.85)); text-transform: capitalize; }
-  .badge { position: absolute; top: 4px; right: 4px; color: #1a1406; background: var(--accent); font-size: 10px;
-    font-weight: 700; padding: 1px 5px; border-radius: 4px; }
-  .empty { color: var(--muted); font-size: 14px; }
   .toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translateX(-50%);
     background: var(--bad); color: #fff; padding: 10px 16px; border-radius: 10px; font-size: 14px; display: none; max-width: 90vw; }
   .toast.ok { background: var(--compost); }
@@ -197,8 +189,6 @@
   <div class="label">No-tag photos</div>
   <div class="tiles" id="noTagTiles"></div>
   <div class="todo" id="todo"></div>
-  <div class="label">Recent</div>
-  <div class="recent" id="recent"></div>
   </div>
 </main>
 <div class="toast" id="toast"></div>
@@ -390,7 +380,7 @@ $("wrong").addEventListener("click", async () => {
 function openLabel(saved, pred, wasWrong = false) {
   current.saved = saved; current.mode = "label"; current.bin = null; current.condition = null;
   current.box = pred?.box || null;
-  wasWrong = wasWrong || ["TAG", "AI"].includes(pred?.src);  // reopened from Recent after tapping Wrong
+  wasWrong = wasWrong || ["TAG", "AI"].includes(pred?.src);
   $("unsureTitle").textContent = wasWrong ? `Not ${pred.bin}?` : pred?.src === "UNSURE" ? "Not sure" : "No sticker found";
   $("unsureSub").textContent = pred?.src === "NO_TAG"
     ? "Saved. Pick the bin, then the sticker condition, or No tag if the item has none."
@@ -453,7 +443,7 @@ $("discard").addEventListener("click", async () => {
   } catch (e) { toast("Delete failed: " + e.message); }
 });
 
-/* ---------- stats + recent ---------- */
+/* ---------- stats ---------- */
 async function refresh() {
   const s = await api("/api/stats");
   if (!ADMIN) {
@@ -467,32 +457,12 @@ async function refresh() {
   $("tiles").innerHTML = tiles(s.counts);
   $("noTagTiles").innerHTML = tiles(s.no_tag);
   const todo = [];
-  if (s.unlabeled) todo.push(`<b>${s.unlabeled}</b> waiting for a label (tap them below)`);
+  if (s.unlabeled) todo.push(`<b>${s.unlabeled}</b> waiting for a label`);
   if (s.needs_box) todo.push(`<b>${s.needs_box}</b> in needs_box without a sticker box`);
   if (s.training) todo.push(`${s.training} moved to training by prepare_real.py`);
   if (s.greenpt_saved) todo.push(`${s.greenpt_saved} no-tag photos labeled by GreenPT (check them)`);
   $("todo").innerHTML = todo.join(" · ") + cap;
-  $("recent").innerHTML = s.recent.length ? s.recent.map(r => `
-    <figure data-split="${r.split}" data-file="${r.file}">
-      <img loading="lazy" src="/photos/${r.split}/${r.file}" alt="">
-      ${r.bin === "unlabeled" ? '<span class="badge">label</span>' : r.split === "needs_box" ? '<span class="badge">no box</span>' : ""}
-      <figcaption>${r.bin === "unlabeled" ? "unlabeled" : `${r.bin} · ${r.condition === "no_tag" ? "no tag" : nice(r.condition)}`}</figcaption>
-    </figure>`).join("") : `<p class="empty">No photos yet.</p>`;
-  window._recent = s.recent;
 }
-
-// tap an unlabeled (or no-box) photo to label it
-$("recent").addEventListener("click", async (e) => {
-  const f = e.target.closest("figure"); if (!f) return;
-  const r = window._recent.find(x => x.file === f.dataset.file && x.split === f.dataset.split);
-  if (!r || (r.bin !== "unlabeled" && r.split !== "needs_box")) return;
-  const img = new Image(); img.src = `/photos/${r.split}/${r.file}`;
-  await img.decode();
-  const c = frameToCanvas(img, img.naturalWidth, img.naturalHeight);
-  current = { canvas: c, box: null };
-  openLabel(r, { bin: r.pred_bin, bin_conf: +r.pred_conf || 0, det_class: r.det_class, src: r.pred_src, box: null });
-  window.scrollTo({ top: 0, behavior: "smooth" });
-});
 
 (async () => {
   try {

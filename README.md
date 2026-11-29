@@ -44,7 +44,7 @@ The phone shows the live camera. Point it at a BioTag and tap **Detect**: the PC
 
 - **Confident answer:** tap **Correct** to keep the photo as a labeled one (the detector's box and sticker condition become its label), or **Wrong**.
 - **No sticker found, the classifier is unsure, or you tapped Wrong:** the photo is saved straight away to `data/real/images/test/`. Pick the right bin and sticker condition, and drag a box around the sticker if the detector didn't find one. The label file is written with your answers.
-- **No box:** the photo moves to `data/real/needs_box/` so the test set only holds labeled photos. Tap it under Recent later to add the box.
+- **No box:** the photo moves to `data/real/needs_box/` so the test set only holds labeled photos.
 
 - **Item with no BioTag at all:** pick the bin and **No tag**. The whole photo goes to `data/real/no_tag/<bin>/`, no box needed. That's the folder layout an item classifier (like the MobileNetV3 model) trains on; the sticker models never use these photos.
 
