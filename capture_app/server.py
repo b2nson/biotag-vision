@@ -296,6 +296,24 @@ class Pipeline:
             return {**out, "bin": name, "src": src, "bin_conf": conf}
 
 
+PHOTO_PATHS = ("/api/detect", "/api/confirm", "/api/pending")  # requests whose body is a photo
+
+
+def clean_photo(data: bytes) -> bytes:
+    """Decode and re-encode an uploaded photo, so nothing but pixels is kept or sent on:
+    no GPS position, phone model, date or other metadata. The phone app already does
+    this in the browser; this also covers photos sent to the server directly."""
+    import cv2
+    import numpy as np
+    img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)  # applies EXIF rotation
+    if img is None:
+        raise ValueError("could not read the photo")
+    ok, jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 92])
+    if not ok:
+        raise ValueError("could not read the photo")
+    return jpg.tobytes()
+
+
 # --------------------------------------------------------------- photo log
 def read_rows():
     if not CSV_PATH.exists():
@@ -573,6 +591,8 @@ class Handler(BaseHTTPRequestHandler):
             if not admin:
                 limit(ip, "detect_min", "detect_day")
             data = self.rfile.read(n) if n else b""
+            if u.path in PHOTO_PATHS:
+                data = clean_photo(data)
 
             if u.path == "/api/detect":
                 pred = pipe.run(data)
