@@ -39,6 +39,9 @@ python3 jetson/tools/check_camera.py csi
   build. If you ran `pip install opencv-python` on the Jetson, uninstall it:
   that version has no GStreamer and the camera will not open.
 - `camera.csi.sensor_id` selects CAM0 or CAM1; `flip_method: 2` rotates 180 degrees.
+- The YOLO smart-bin app takes the same camera with `--source csi` (`csi:1` for
+  CAM1, `--flip 2` to rotate): `python3 app/run_bin.py --det models/biotag_det.engine --cls models/biotag_cls.engine --source csi`.
+  It defaults to 1280x720 at 60 fps, a native IMX219 mode.
 
 ## ZED 2
 

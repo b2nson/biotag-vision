@@ -15,6 +15,8 @@ Run (on the Jetson, after export_trt.py):
   python app/run_bin.py --det models/biotag_det.engine --cls models/biotag_cls.engine --fullscreen
   python app/run_bin.py ... --serial /dev/ttyUSB0            # drive the ESP32
   python app/run_bin.py ... --serial /dev/ttyUSB0 --trigger  # only decide when the ESP32 says the beam broke
+  python app/run_bin.py ... --source csi                     # Pi Camera v2 (IMX219) on CAM0; csi:1 for CAM1
+  python app/run_bin.py ... --source csi --flip 2            # camera mounted upside down
 Test on a laptop with the .pt files and a video/image instead of a camera:
   python app/run_bin.py --det models/biotag_det.pt --cls models/biotag_cls.pt --source test.mp4
 Keys: q / Esc quit, r reset counters, f toggle fullscreen.
@@ -41,7 +43,35 @@ LETTER_TO_BIN = {"R": "recycle", "C": "compost", "L": "landfill"}
 
 
 # ----------------------------------------------------------------- helpers
-def open_source(src, width, height, fps):
+def csi_pipeline(sensor_id, width, height, fps, flip):
+    """GStreamer pipeline for a Pi Camera on the Jetson's CSI connector (same as jetson/biotag/cameras/csi.py).
+
+    The IMX219 (Pi Camera v2) has native modes 3280x2464@21, 3280x1848@28, 1920x1080@30,
+    1640x1232@30 and 1280x720@60; nvarguscamerasrc picks the mode that fits the request.
+    """
+    return (
+        f"nvarguscamerasrc sensor-id={sensor_id} ! "
+        f"video/x-raw(memory:NVMM), width=(int){width}, height=(int){height}, framerate=(fraction){fps}/1 ! "
+        f"nvvidconv flip-method={flip} ! video/x-raw, format=(string)BGRx ! "
+        f"videoconvert ! video/x-raw, format=(string)BGR ! "
+        f"appsink drop=true max-buffers=1 sync=false"
+    )
+
+
+CSI_HELP = ("CSI camera did not open. Check: (1) ribbon cable orientation and that the sensor is enabled with "
+            "`sudo /opt/nvidia/jetson-io/jetson-io.py`, (2) `ls /dev/video*` shows it, (3) OpenCV has GStreamer: "
+            "python3 -c \"import cv2; print(cv2.getBuildInformation())\" | grep GStreamer  "
+            "(the JetPack OpenCV does; pip's opencv-python does not). See camera/README.md.")
+
+
+def is_csi(src):
+    return src.lower() == "csi" or src.lower().startswith("csi:")
+
+
+def open_source(src, width, height, fps, flip=0):
+    if is_csi(src):
+        sensor_id = int(src.split(":", 1)[1]) if ":" in src else 0
+        return cv2.VideoCapture(csi_pipeline(sensor_id, width, height, fps, flip), cv2.CAP_GSTREAMER), False
     if src.isdigit():
         cap = cv2.VideoCapture(int(src), cv2.CAP_V4L2)
         cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))  # Arducam USB: MJPG for full fps
@@ -185,10 +215,12 @@ def main():
     ap.add_argument("--cls", default="models/biotag_cls.engine")
     ap.add_argument("--bins", default="models/bins.txt")
     ap.add_argument("--codes", default=str(RCYCL_CODES), help="Rcycl product code table (JSON)")
-    ap.add_argument("--source", default="0", help="camera index, video file, or image")
-    ap.add_argument("--width", type=int, default=1280)
-    ap.add_argument("--height", type=int, default=800)
-    ap.add_argument("--fps", type=int, default=60)
+    ap.add_argument("--source", default="0",
+                    help="USB camera index, csi / csi:<sensor-id> for a Pi Camera, video file, or image")
+    ap.add_argument("--width", type=int, default=None, help="default 1280 (USB 1280x800, CSI 1280x720)")
+    ap.add_argument("--height", type=int, default=None, help="default 800 for USB, 720 for CSI")
+    ap.add_argument("--fps", type=int, default=None, help="default 60")
+    ap.add_argument("--flip", type=int, default=0, help="CSI only: 0 none, 2 rotate 180, 4 mirror (nvvidconv flip-method)")
     ap.add_argument("--det-imgsz", type=int, default=640)
     ap.add_argument("--cls-imgsz", type=int, default=224)
     ap.add_argument("--det-conf", type=float, default=0.40)
@@ -218,9 +250,13 @@ def main():
     if new_log:
         log.writerow(["timestamp", "bin", "source", "confidence", "tag_condition", "det_conf", "payload"])
 
-    cap, still = open_source(args.source, args.width, args.height, args.fps)
+    csi = is_csi(args.source)
+    width = args.width or 1280
+    height = args.height or (720 if csi else 800)   # 1280x720@60 is a native IMX219 mode; 1280x800 is not
+    fps = args.fps or 60
+    cap, still = open_source(args.source, width, height, fps, args.flip)
     if not still and not cap.isOpened():
-        raise SystemExit(f"Could not open source {args.source}")
+        raise SystemExit(CSI_HELP if csi else f"Could not open source {args.source}")
 
     win = "BioTag"
     if not args.no_display:
