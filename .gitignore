@@ -1,6 +1,8 @@
 __pycache__/
 *.pyc
 *.pt
+!models/*.pt
+!models/old_demo/*.pt
 *.engine
 *.onnx
 runs/
