@@ -688,6 +688,18 @@ def ensure_cert(ips):
     return crt, key
 
 
+def user_env(name):
+    """A Windows user environment variable saved after this terminal opened (empty elsewhere)."""
+    if os.name != "nt":
+        return ""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as k:
+            return str(winreg.QueryValueEx(k, name)[0]).strip()
+    except OSError:
+        return ""
+
+
 def main():
     global pipe, greenpt
     ap = argparse.ArgumentParser()
@@ -706,8 +718,8 @@ def main():
     pipe = Pipeline(args.det, args.cls, args.det_conf, args.cls_conf)
     print(f"detector: {args.det}\nclassifier: {args.cls if pipe.cls else 'none (every tag counts as unsure)'}")
 
-    key = os.environ.get("GREENPT_API_KEY", "").strip() or (
-        GREENPT_KEY_FILE.read_text().strip() if GREENPT_KEY_FILE.exists() else "")
+    key = (os.environ.get("GREENPT_API_KEY", "").strip() or user_env("GREENPT_API_KEY")
+           or (GREENPT_KEY_FILE.read_text().strip() if GREENPT_KEY_FILE.exists() else ""))
     if key:
         greenpt = GreenPT(key, args.greenpt_model, args.greenpt_url)
         print(f"GreenPT: {args.greenpt_model} identifies items with no sticker")
