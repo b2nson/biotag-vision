@@ -1,2 +1,6 @@
-file,split,bin,condition,item,taken_at,box_found,det_conf,det_class,pred_bin,pred_src,pred_conf
-recycle_celsius-energy-drnk_20261128_215920_191.jpg,needs_box,recycle,biotag_damaged,celsius-energy-drnk,2026-11-28T21:59:20,no,,,,NO_TAG,
+file,split,bin,condition,item,taken_at,box_found,det_conf,det_class,pred_bin,pred_src,pred_conf,source
+recycle_celsius-energy-drnk_20261128_215920_191.jpg,needs_box,recycle,biotag_damaged,celsius-energy-drnk,2026-11-28T21:59:20,no,,,,NO_TAG,,
+recycle_aluminum-drink-can_20261128_234808_468.jpg,no_tag,recycle,no_tag,aluminum-drink-can,2026-11-28T23:48:08,no,,,recycle,GREENPT,0.95,greenpt
+compost_crumpled-napkin_20261128_234823_117.jpg,no_tag,compost,no_tag,crumpled-napkin,2026-11-28T23:48:23,no,0.22,biotag_damaged,compost,GREENPT,0.85,greenpt
+compost_banana-leaf-wrap_20261128_234854_962.jpg,no_tag,compost,no_tag,banana-leaf-wrap,2026-11-28T23:48:54,no,,,compost,GREENPT,0.70,greenpt
+landfill_ginseng-extract-sachet_20261128_234926_460.jpg,no_tag,landfill,no_tag,ginseng-extract-sachet,2026-11-28T23:49:26,no,,,landfill,GREENPT,0.90,greenpt
