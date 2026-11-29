@@ -78,6 +78,25 @@ python scripts/prepare_real.py    # train_overnight.py runs this for you
 
 This moves about 65% of the labeled test photos to `train/` and 15% to `val/`. The other 20% stay in `test/` and are never trained on. The choice comes from each file name, so running it again never moves a photo twice. It also crops every real sticker into the classifier's data (`data/cls/<split>/<bin>/real_*.jpg`, 10 copies each), so the bin classifier learns from real stickers, not only synthetic ones. After training, `train_detector.py` and `train_classifier.py` each print a separate score for the real test photos.
 
+## Getting new models onto the Jetson
+
+At the end of every overnight run, `train_overnight.py` calls `scripts/send_to_jetson.py`, which copies the new `.pt` files to the Jetson over Tailscale (`biotag@biotag`, repo `~/repos/BioTag/biotag-vision`). It then runs `scripts/update_models_jetson.py` there:
+
+1. Builds FP16 TensorRT engines from the new models (10–20 min).
+2. Scores the new engines and the current ones on the real test photos: share of stickers found, share read as the right bin, and speed.
+3. Switches to the new engines (`models/biotag_det.engine`, `models/biotag_cls.engine`) only if they score at least as well. The old ones are kept in `models/previous/`.
+4. Restarts the bin, if it runs as the systemd service `biotag-bin`.
+
+Each result is a line in `logs/model_updates.log` on the Jetson. If the Jetson is off or the hand-off fails, the models stay on the PC, and you can run `python scripts/send_to_jetson.py` later.
+
+One-time setup on the Jetson: JetPack 7.2 (`sudo apt install nvidia-jetpack`), this PC's SSH key in `~/.ssh/authorized_keys`, and a venv with GPU PyTorch:
+
+```bash
+python3 -m venv --system-site-packages .venv     # system site packages = JetPack's TensorRT
+.venv/bin/pip install torch torchvision --index-url https://download.pytorch.org/whl/cu130
+.venv/bin/pip install ultralytics
+```
+
 ## Next steps
 
 - [x] Photos of the real BioTag stickers

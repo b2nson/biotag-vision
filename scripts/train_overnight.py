@@ -69,3 +69,17 @@ run("scripts/train_detector.py", "--device", "0", "--hours", f"{det_hours:.2f}",
 cls_hours = max(0.1, min(0.75, hours_until(end) - 0.15))
 run("scripts/train_classifier.py", "--device", "0", "--hours", f"{cls_hours:.2f}", "--patience", "0")
 say("DONE: models/biotag_det.pt and models/biotag_cls.pt are ready")
+
+# Hand the new models to the Jetson: it builds TensorRT engines, tests them on the
+# real test photos and only switches the bin over if they're at least as good.
+# A failure here never undoes the training above.
+say("running: scripts/send_to_jetson.py")
+env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
+p = subprocess.Popen([sys.executable, "scripts/send_to_jetson.py"], stdout=subprocess.PIPE,
+                     stderr=subprocess.STDOUT, env=env)
+for raw in p.stdout:
+    sys.stdout.buffer.write(raw)
+    sys.stdout.flush()
+    LOG.write(raw.decode("utf-8", "replace"))
+    LOG.flush()
+say("JETSON: updated" if p.wait() == 0 else f"JETSON: hand-off failed (exit {p.returncode}); models are still on this PC")

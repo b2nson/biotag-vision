@@ -20,3 +20,6 @@ camera/esp32cam_stream/include/secrets.h
 capture_app/.cert/
 capture_app/.admin_key
 capture_app/.greenpt_key
+models/incoming/
+models/previous/
+models/deployed/
