@@ -59,6 +59,13 @@ Run the trained models on the camera:
 - Default is 1280x720 at 60 fps, a native IMX219 mode. With the `.pt` models it runs at about 20-30 FPS.
 - `--no-display --max-frames 150` is a quick check over SSH.
 
+To run it all the time, it's the user service `biotag-bin` ([jetson/biotag-bin.service](jetson/biotag-bin.service)), with the TensorRT engines and the lid servo. It starts with the desktop session, so the Jetson logs in to the desktop automatically (GDM autologin) and has screen lock, blanking and sleep turned off. Install steps are at the top of the service file.
+
+```bash
+systemctl --user status biotag-bin      # on the Jetson
+journalctl --user -u biotag-bin -f
+```
+
 ## Collecting real photos
 
 ```bash
@@ -121,7 +128,7 @@ At the end of every overnight run, `train_overnight.py` calls `scripts/send_to_j
 1. Builds FP16 TensorRT engines from the new models (10–20 min).
 2. Scores the new engines and the current ones on the real test photos: share of stickers found, share read as the right bin, and speed.
 3. Switches to the new engines (`models/biotag_det.engine`, `models/biotag_cls.engine`) only if they score at least as well. The old ones are kept in `models/previous/`.
-4. Restarts the bin, if it runs as the systemd service `biotag-bin`.
+4. Restarts the bin (user service `biotag-bin`) and the phone app (`biotag-capture`), if they're running.
 
 Each result is a line in `logs/model_updates.log` on the Jetson. If the Jetson is off or the hand-off fails, the models stay on the PC, and you can run `python scripts/send_to_jetson.py` later.
 

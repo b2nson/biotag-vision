@@ -1,0 +1,27 @@
+# The smart bin (app/run_bin.py) as a systemd *user* service on the Jetson: Pi Camera,
+# TensorRT engines, lid servo on pin 33, full screen on the monitor.
+# It starts when the desktop session starts (it needs the screen) and stops with it.
+#
+# Install (as the biotag user, no sudo):
+#   cp jetson/biotag-bin.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now biotag-bin
+# So it also starts after a reboot with nobody at the Jetson, turn on desktop autologin once:
+#   sudo sed -i 's/^#\?\s*AutomaticLoginEnable.*/AutomaticLoginEnable = true/; s/^#\?\s*AutomaticLogin\s*=.*/AutomaticLogin = biotag/' /etc/gdm3/custom.conf
+#   (check that both lines are under [daemon] in /etc/gdm3/custom.conf)
+# Logs: journalctl --user -u biotag-bin -f
+# The venv must use JetPack's OpenCV (see README "Running on the Jetson"), or the camera won't open.
+[Unit]
+Description=BioTag smart bin (run_bin.py)
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+WorkingDirectory=%h/repos/BioTag/biotag-vision
+Environment=PYTHONUNBUFFERED=1
+# DISPLAY and XAUTHORITY come from the desktop session
+ExecStart=%h/repos/BioTag/biotag-vision/.venv/bin/python app/run_bin.py --det models/biotag_det.engine --cls models/biotag_cls.engine --source csi --servo --fullscreen
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target
