@@ -1,3 +1,7 @@
+# On the Jetson (Pi Camera / CSI): after installing, run
+#   pip uninstall -y opencv-python numpy
+# so the venv (made with --system-site-packages) uses JetPack's OpenCV, which has
+# GStreamer, and the NumPy 1.x it was built against. See README "Running on the Jetson".
 ultralytics>=8.4
 opencv-python
 numpy

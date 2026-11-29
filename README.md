@@ -34,6 +34,31 @@ python scripts/train_detector.py
 python scripts/train_classifier.py
 ```
 
+## Running on the Jetson with the Pi Camera v2.1
+
+The Pi Camera v2.1 (IMX219) plugs into the Jetson's CSI connector and is read through GStreamer (`nvarguscamerasrc`), the same way as the JetsonHacks CSI-Camera examples. For cable and `jetson-io` setup, see `camera/README.md`.
+
+One-time setup. The venv has to use JetPack's OpenCV, because pip's `opencv-python` has no GStreamer, so the camera won't open:
+
+```bash
+python3 -m venv --system-site-packages .venv      # system packages = JetPack OpenCV
+.venv/bin/pip install -r requirements.txt
+.venv/bin/pip uninstall -y opencv-python numpy    # ultralytics pulls these in; use the system ones
+.venv/bin/python -c "import cv2, numpy; print(cv2.__version__, numpy.__version__)"   # expect 4.x, 1.26
+```
+
+JetPack's OpenCV is built against NumPy 1.x. If NumPy 2 is in the venv, `import cv2` fails with "A module that was compiled using NumPy 1.x cannot be run in NumPy 2".
+
+Run the trained models on the camera:
+
+```bash
+.venv/bin/python app/run_bin.py --det models/biotag_det.pt --cls models/biotag_cls.pt --source csi --fullscreen
+```
+
+- `--flip 2` if the camera is mounted upside down. `--source csi:1` for the second camera connector.
+- Default is 1280x720 at 60 fps, a native IMX219 mode. With the `.pt` models it runs at about 20-30 FPS.
+- `--no-display --max-frames 150` is a quick check over SSH.
+
 ## Collecting real photos
 
 ```bash

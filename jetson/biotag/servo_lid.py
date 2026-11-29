@@ -11,6 +11,7 @@ tools/servo_direct.py.
 """
 from __future__ import annotations
 
+import errno
 import logging
 import queue
 import threading
@@ -60,7 +61,19 @@ class ServoLid:
         g.setmode(g.BOARD)
         g.setup(self.pin, g.OUT, initial=g.LOW)
         self._pwm = g.PWM(self.pin, 1_000_000 // PERIOD_US)
-        self._pwm.start(self._duty(self.rest))
+        try:
+            self._pwm.start(self._duty(self.rest))
+        except OSError as exc:
+            if exc.errno != errno.EINVAL:
+                raise
+            g.cleanup()
+            raise SystemExit(
+                f"Servo PWM on pin {self.pin} refused 50 Hz (EINVAL). On pin 33 this means the "
+                "biotag-pwm5-50hz overlay isn't loaded; re-running jetson-io removes it from "
+                "/boot/extlinux/extlinux.conf. Fix:\n"
+                "  sudo sed -i '/^\\s*OVERLAYS /{/biotag-pwm5-50hz/!s|$|,/boot/biotag-pwm5-50hz.dtbo|}' "
+                "/boot/extlinux/extlinux.conf && sudo reboot\n"
+                "See jetson/tools/servo_direct.py and jetson/dt/biotag-pwm5-50hz.dts.") from exc
         self._angle = self.rest
         self.connected = True
         log.info("servo lid on pin %d for bins %s (%.0f -> %.0f deg)",
