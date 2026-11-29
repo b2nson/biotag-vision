@@ -546,6 +546,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"admin": self.is_admin(), "public": CFG["public"], "greenpt": greenpt is not None})
         elif u.path == "/api/stats":
             self.send_json(stats(self.is_admin()))
+        elif u.path == "/api/waiting" and self.is_admin():  # photos still missing a label or a box, oldest first
+            self.send_json([r for r in read_rows() if r["bin"] == "unlabeled" or r["split"] == "needs_box"])
         elif u.path.startswith("/photos/") and self.is_admin():
             parts = u.path.split("/")
             try:

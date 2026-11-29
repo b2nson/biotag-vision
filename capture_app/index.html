@@ -102,13 +102,32 @@
   .pubstats b { color: var(--text); }
   .gpt { margin-top: 10px; padding: 10px 12px; border: 1px dashed var(--line); border-radius: 10px; font-size: 14px; }
   .gpt b { text-transform: capitalize; }
+  header { align-items: center; }
+  .headr { position: relative; display: flex; align-items: center; gap: 10px; }
+  .menubtn { width: 40px; height: 36px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel);
+    display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 4px; padding: 0; cursor: pointer; }
+  .menubtn i { display: block; width: 18px; height: 2px; border-radius: 1px; background: var(--text); }
+  .menu { position: absolute; right: 0; top: 44px; z-index: 20; min-width: 190px; padding: 6px;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 8px 24px rgba(0,0,0,.45); }
+  .menu button { width: 100%; text-align: left; padding: 12px; border: 0; border-radius: 8px; background: none;
+    color: var(--text); font: inherit; font-size: 15px; cursor: pointer; }
+  .menu button:hover { background: var(--line); }
+  .menu button span { color: var(--accent); font-weight: 700; }
+  .histbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 12px;
+    font-size: 14px; color: var(--muted); }
 </style>
 </head>
 <body>
 <main>
   <header>
     <h1>BioTag <span>Scan</span></h1>
-    <span id="conn"></span>
+    <div class="headr">
+      <span id="conn"></span>
+      <button class="menubtn" id="menuBtn" aria-label="Menu" aria-expanded="false" hidden><i></i><i></i><i></i></button>
+      <div class="menu" id="menu" hidden>
+        <button id="historyBtn">History <span id="historyCount"></span></button>
+      </div>
+    </div>
   </header>
 
   <div class="viewer" id="viewer">
@@ -142,6 +161,7 @@
 
   <!-- result: not sure -> label it -->
   <div id="labelForm" hidden>
+    <div class="histbar" id="histBar" hidden><span id="histPos"></span><button class="ghost" id="histDone">Done</button></div>
     <div class="verdict unsure" id="unsureBox">
       <div class="big" id="unsureTitle">Couldn't tell</div>
       <div class="sub" id="unsureSub">Saved as test data. What is it?</div>
@@ -199,6 +219,7 @@ const BIN_COLORS = { recycle: "var(--recycle)", compost: "var(--compost)", landf
 let stream = null;
 let current = null;   // { canvas, blob, pred, saved, box, bin, condition }
 let ADMIN = true;     // from /api/config: visitors in public mode can only scan
+let waiting = null;   // History: { list, i } while stepping through photos missing a label or a box
 
 /* ---------- helpers ---------- */
 function toast(msg, ok = false) {
@@ -226,7 +247,8 @@ function show(mode) {  // camera | sure | label
   $("hint").textContent = cam ? (stream ? (ADMIN ? "Point at the BioTag sticker" : "Point at the trash item") : "")
     : mode === "label" ? "Drag on the photo to box the sticker" : "";
   $("hint").hidden = !$("hint").textContent;
-  if (cam) { current = null; window.scrollTo({ top: 0, behavior: "smooth" }); }
+  if (cam) { current = null; waiting = null; window.scrollTo({ top: 0, behavior: "smooth" }); }
+  $("histBar").hidden = !waiting;
 }
 
 /* ---------- camera ---------- */
@@ -431,7 +453,7 @@ $("saveLabel").addEventListener("click", async () => {
       body: JSON.stringify({ bin: current.bin, condition: current.condition, item: $("item").value, box: current.box }) });
     toast(row.split === "test" ? `Saved: ${row.bin}, ${nice(row.condition)}`
       : row.split === "no_tag" ? `Saved no-tag photo: ${row.bin}` : "Saved to needs_box (no box)", true);
-    show("camera"); refresh();
+    refresh(); if (waiting) nextWaiting(); else show("camera");
   } catch (e) { toast("Save failed: " + e.message); }
 });
 
@@ -439,7 +461,7 @@ $("discard").addEventListener("click", async () => {
   const s = current.saved;
   try {
     await api("/api/delete?" + new URLSearchParams({ split: s.split, file: s.file }), { method: "POST" });
-    toast("Photo deleted", true); show("camera"); refresh();
+    toast("Photo deleted", true); refresh(); if (waiting) nextWaiting(); else show("camera");
   } catch (e) { toast("Delete failed: " + e.message); }
 });
 
@@ -457,12 +479,50 @@ async function refresh() {
   $("tiles").innerHTML = tiles(s.counts);
   $("noTagTiles").innerHTML = tiles(s.no_tag);
   const todo = [];
-  if (s.unlabeled) todo.push(`<b>${s.unlabeled}</b> waiting for a label`);
+  const nWaiting = s.unlabeled + s.needs_box;
+  $("historyCount").textContent = nWaiting ? `(${nWaiting})` : "";
+  if (s.unlabeled) todo.push(`<b>${s.unlabeled}</b> waiting for a label (open History in the ☰ menu)`);
   if (s.needs_box) todo.push(`<b>${s.needs_box}</b> in needs_box without a sticker box`);
   if (s.training) todo.push(`${s.training} moved to training by prepare_real.py`);
   if (s.greenpt_saved) todo.push(`${s.greenpt_saved} no-tag photos labeled by GreenPT (check them)`);
   $("todo").innerHTML = todo.join(" · ") + cap;
 }
+
+/* ---------- menu + history ---------- */
+function setMenu(open) { $("menu").hidden = !open; $("menuBtn").setAttribute("aria-expanded", open); }
+$("menuBtn").addEventListener("click", (e) => { e.stopPropagation(); setMenu($("menu").hidden); });
+document.addEventListener("click", (e) => { if (!e.target.closest("#menu")) setMenu(false); });
+
+// History: step through the photos still missing a label or a sticker box, oldest first
+$("historyBtn").addEventListener("click", async () => {
+  setMenu(false);
+  try {
+    const list = await api("/api/waiting");
+    if (!list.length) return toast("Nothing waiting: every photo has a label and a box", true);
+    waiting = { list, i: 0 };
+    openWaiting();
+  } catch (e) { toast("History failed: " + e.message); }
+});
+
+async function openWaiting() {
+  const r = waiting.list[waiting.i];
+  try {
+    const img = new Image(); img.src = `/photos/${r.split}/${r.file}`;
+    await img.decode();
+    current = { canvas: frameToCanvas(img, img.naturalWidth, img.naturalHeight), box: null };
+  } catch (e) { toast("Couldn't open " + r.file); return nextWaiting(); }
+  openLabel(r, { bin: r.pred_bin, bin_conf: +r.pred_conf || 0, det_class: r.det_class, src: r.pred_src, box: null });
+  $("histPos").textContent = `Waiting photo ${waiting.i + 1} of ${waiting.list.length}`
+    + (r.split === "needs_box" ? " · needs a box" : "");
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+function nextWaiting() {
+  if (++waiting.i < waiting.list.length) return openWaiting();
+  show("camera"); toast("All waiting photos done", true);
+}
+
+$("histDone").addEventListener("click", () => { show("camera"); refresh(); });
 
 (async () => {
   try {
@@ -475,6 +535,7 @@ async function refresh() {
       $("conn").dataset.admin = "1";
     }
   } catch (e) { /* older server: act as admin */ }
+  $("menuBtn").hidden = !ADMIN;
   startCamera();
   refresh();
 })();
