@@ -100,6 +100,8 @@ LIMITS = {
     "greenpt_day": (40, 86400),      # GreenPT lookups per visitor per day
     "greenpt_all_day": (400, 86400), # GreenPT lookups for everyone per day (cost guard)
     "save_day": (60, 86400),         # photos saved per visitor per day
+    "auto_min": (75, 60),            # automatic live-camera scans per visitor per minute (about 1 a second)
+    "auto_day": (6000, 86400),       # automatic scans per visitor per day
 }
 
 pipe = None     # Pipeline, set in main()
@@ -151,7 +153,9 @@ def limit(ip, *names):
                                "detect_day": "Daily scan limit reached. Try again tomorrow.",
                                "greenpt_day": "Daily AI lookup limit reached.",
                                "greenpt_all_day": "The AI lookup is busy today.",
-                               "save_day": "Daily photo limit reached."}[n], wait)
+                               "save_day": "Daily photo limit reached.",
+                               "auto_min": "Auto-detect paused for a moment.",
+                               "auto_day": "Auto-detect is off for today."}[n], wait)
     for n, k in keys:
         limiter.check(k, *LIMITS[n])
 
@@ -613,8 +617,11 @@ class Handler(BaseHTTPRequestHandler):
             n = int(self.headers.get("Content-Length", 0))
             if n > (MAX_UPLOAD if admin else PUBLIC_MAX_UPLOAD):
                 raise ValueError("photo too large")
+            # auto=1: a live-camera frame sent every second or so. It only answers when the models are
+            # sure; it never asks GreenPT or saves anything, so it costs nothing beyond the Jetson's time.
+            auto = u.path == "/api/detect" and q.get("auto") == "1"
             if not admin:
-                limit(ip, "detect_min", "detect_day")
+                limit(ip, *(("auto_min", "auto_day") if auto else ("detect_min", "detect_day")))
             data = self.rfile.read(n) if n else b""
             if u.path in PHOTO_PATHS:
                 data = clean_photo(data)
@@ -622,10 +629,18 @@ class Handler(BaseHTTPRequestHandler):
             if u.path == "/api/detect":
                 pred = pipe.run(data)
                 pred["confident"] = pred["src"] in ("TAG", "AI")
+                # Auto answers need a read tag, or the same AI answer on two frames in a row (prev = the
+                # last frame's bin), so one blurry frame can't pop up a wrong bin.
+                if auto:
+                    pred["confident"] = pred["confident"] and (pred["src"] == "TAG" or q.get("prev") == pred["bin"])
                 if pred["confident"]:
                     with file_lock:
                         detected[pred["bin"]] += 1
-                    print(f"  {pred['bin'].upper()} via {pred['src']} {pred['bin_conf']:.2f}" + ("" if admin else f"  [{ip}]"))
+                    print(f"  {pred['bin'].upper()} via {pred['src']} {pred['bin_conf']:.2f}"
+                          + (" (auto)" if auto else "") + ("" if admin else f"  [{ip}]"))
+                    self.send_json(pred)
+                    return
+                if auto:
                     self.send_json(pred)
                     return
                 gpt = self.ask_greenpt(data, admin, ip)

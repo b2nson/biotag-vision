@@ -102,6 +102,14 @@
   .pubstats b { color: var(--text); }
   .gpt { margin-top: 10px; padding: 10px 12px; border: 1px dashed var(--line); border-radius: 10px; font-size: 14px; }
   .gpt b { text-transform: capitalize; }
+  .autobtn { position: absolute; top: 10px; left: 10px; z-index: 2; display: flex; align-items: center; gap: 7px;
+    padding: 7px 11px; border: 0; border-radius: 999px; background: rgba(0,0,0,.55); color: #fff;
+    font: inherit; font-size: 13px; cursor: pointer; backdrop-filter: blur(4px); }
+  .autobtn i { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .autobtn.on i { background: #4ade80; animation: pulse 1.6s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: .35; } }
+  .gptbig { font-size: 15px; margin-top: 8px; line-height: 1.35; }
+  .gptbig b { text-transform: uppercase; letter-spacing: .03em; }
   header { align-items: center; }
   .headr { position: relative; display: flex; align-items: center; gap: 10px; }
   .menubtn { width: 40px; height: 36px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel);
@@ -190,6 +198,7 @@
     <canvas id="shot" hidden></canvas>
     <div class="guide" id="guide"><i></i><i></i><i></i><i></i></div>
     <div class="nocam" id="nocam" hidden></div>
+    <button class="autobtn" id="autoBtn" aria-pressed="true" title="Detect automatically when a sticker is in view"><i></i>Auto-detect <span id="autoState">on</span></button>
     <div class="hint" id="hint">Point at the BioTag sticker</div>
     <div class="busy" id="busy" hidden>Checking…</div>
   </div>
@@ -220,6 +229,7 @@
     <div class="verdict unsure" id="unsureBox">
       <div class="big" id="unsureTitle">Couldn't tell</div>
       <div class="sub" id="unsureSub">Saved as test data. What is it?</div>
+      <div class="gptbig" id="gptBig" hidden></div>
     </div>
 
     <div class="label">Bin</div>
@@ -293,14 +303,19 @@ async function api(path, opts = {}) {
   return data;
 }
 
-function show(mode) {  // camera | sure | label
+const camHint = () => AUTO.on
+  ? "Hold the sticker in view to read it automatically, or press Detect"
+  : ADMIN ? "Point at the BioTag sticker" : "Point at the trash item";
+
+function show(mode) {  // camera | sure | label | history
   const cam = mode === "camera";
   $("video").hidden = !cam; $("guide").hidden = !cam || !stream; $("camActions").hidden = !cam;
   $("shot").hidden = cam; $("sure").hidden = mode !== "sure"; $("labelForm").hidden = mode !== "label";
   $("shot").classList.toggle("drawing", mode === "label");
   $("nocam").hidden = !cam || !!stream;
+  $("autoBtn").hidden = !cam || !stream;
   $("pubNote").hidden = ADMIN || !cam;
-  $("hint").textContent = cam ? (stream ? (ADMIN ? "Point at the BioTag sticker" : "Point at the trash item") : "")
+  $("hint").textContent = cam ? (stream ? camHint() : "")
     : mode === "label" ? "Drag on the photo to box the sticker" : "";
   $("hint").hidden = !$("hint").textContent;
   if (cam) { current = null; fromHistory = false; window.scrollTo({ top: 0, behavior: "smooth" }); }
@@ -382,35 +397,93 @@ $("shot").addEventListener("pointerup", () => {
 });
 
 /* ---------- detect ---------- */
+// GreenPT's answer as one line: "Aluminum can · GreenPT is 90% sure. <reason>"
+const gptLine = (g) => `${g.item ? g.item[0].toUpperCase() + g.item.slice(1) + " · " : ""}GreenPT is ${pct(g.confidence)} sure`
+  + (g.reason ? `. ${g.reason}` : "");
+
 async function detect(canvas) {
   const blob = await canvasToBlob(canvas);
   current = { canvas, blob, box: null, bin: null, condition: null, mode: "busy" };
   $("busy").hidden = false; $("detect").disabled = true;
   try {
     const pred = await api("/api/detect", { method: "POST", body: blob, headers: { "Content-Type": "image/jpeg" } });
-    current.pred = pred; current.box = pred.box;
-    if (pred.confident) {
-      current.mode = "sure"; current.bin = pred.bin;
-      showVerdict(pred.bin, pred.src === "TAG" ? "Read from the code on the tag" : `Read by AI · ${pct(pred.bin_conf)} sure`);
-    } else if (!ADMIN) {
-      const g = pred.greenpt;
-      current.mode = "sure"; current.bin = g ? g.bin : "landfill";
-      if (pred.src === "NO_TAG") current.box = null;
-      showVerdict(current.bin, g
-        ? `${g.item ? g.item + " · " : ""}identified by AI${g.reason ? ": " + g.reason : ""}`
-        : "Couldn't tell. When in doubt, use landfill.", g ? null : "unsure");
-      $("saveNote").hidden = false;
-      $("saveNote").textContent = pred.save_note === "saved" ? "Thanks! This photo was added to the BioTag dataset."
-        : pred.save_note ? pred.save_note.replace(/^not saved: /, "Photo not kept: ") + "." : "";
-    } else {
-      openLabel(pred.saved, pred);
-    }
+    showResult(pred);
   } catch (e) {
     toast("Detect failed: " + e.message); show("camera");
   } finally {
     $("busy").hidden = true; $("detect").disabled = false;
   }
 }
+
+function showResult(pred, auto = false) {
+  current.pred = pred; current.box = pred.box;
+  if (pred.confident) {
+    current.mode = "sure"; current.bin = pred.bin;
+    showVerdict(pred.bin, (pred.src === "TAG" ? "Read from the code on the tag" : `Read by AI · ${pct(pred.bin_conf)} sure`)
+      + (auto ? " · detected automatically" : ""));
+    if (auto) navigator.vibrate?.(60);
+  } else if (!ADMIN) {
+    const g = pred.greenpt;
+    current.mode = "sure"; current.bin = g ? g.bin : "landfill";
+    if (pred.src === "NO_TAG") current.box = null;
+    showVerdict(current.bin, g ? gptLine(g) : "Couldn't tell. When in doubt, use landfill.", g ? null : "unsure");
+    $("saveNote").hidden = false;
+    $("saveNote").textContent = pred.save_note === "saved" ? "Thanks! This photo was added to the BioTag dataset."
+      : pred.save_note ? pred.save_note.replace(/^not saved: /, "Photo not kept: ") + "." : "";
+  } else {
+    openLabel(pred.saved, pred);
+  }
+}
+
+/* ---------- auto-detect: scan the live camera about once a second ---------- */
+// Only a sure answer (a read tag, or the same AI answer twice in a row) opens the result.
+// Items with no sticker still need the Detect button, which also asks GreenPT.
+const AUTO = { on: localStorage.getItem("biotagAuto") !== "0", busy: false, last: null, pauseUntil: 0 };
+const AUTO_EVERY_MS = 1000, AUTO_MAX_SIDE = 1280;
+
+function paintAuto() {
+  $("autoBtn").classList.toggle("on", AUTO.on);
+  $("autoBtn").setAttribute("aria-pressed", AUTO.on);
+  $("autoState").textContent = AUTO.on ? "on" : "off";
+  if (!$("camActions").hidden && stream) { $("hint").textContent = camHint(); $("hint").hidden = false; }
+}
+$("autoBtn").addEventListener("click", () => {
+  AUTO.on = !AUTO.on; AUTO.last = null;
+  localStorage.setItem("biotagAuto", AUTO.on ? "1" : "0");
+  paintAuto();
+});
+
+async function autoTick() {
+  const v = $("video");
+  if (!AUTO.on || AUTO.busy || current || !stream || !v.videoWidth || document.hidden
+      || $("scanView").hidden || $("camActions").hidden || Date.now() < AUTO.pauseUntil) return;
+  AUTO.busy = true;
+  try {
+    const s = Math.min(1, AUTO_MAX_SIDE / Math.max(v.videoWidth, v.videoHeight));
+    const canvas = frameToCanvas(v, v.videoWidth * s, v.videoHeight * s);
+    const blob = await new Promise(r => canvas.toBlob(r, "image/jpeg", 0.85));
+    const q = new URLSearchParams({ auto: "1", ...(AUTO.last && { prev: AUTO.last }) });
+    const res = await fetch("/api/detect?" + q, { method: "POST", body: blob, headers: { "Content-Type": "image/jpeg" } });
+    const pred = await res.json().catch(() => ({}));
+    if (!res.ok) {  // rate limit or server trouble: back off quietly
+      AUTO.pauseUntil = Date.now() + 1000 * (+res.headers.get("Retry-After") || 10);
+      return;
+    }
+    if (current || $("camActions").hidden) return;  // the person pressed Detect meanwhile
+    if (pred.confident) {
+      AUTO.last = null;
+      current = { canvas, blob, box: null, bin: null, condition: null, mode: "busy" };
+      showResult(pred, true);
+    } else {
+      AUTO.last = pred.src === "AI" ? pred.bin : null;
+    }
+  } catch (e) {
+    AUTO.pauseUntil = Date.now() + 5000;
+  } finally {
+    AUTO.busy = false;
+  }
+}
+setInterval(autoTick, AUTO_EVERY_MS);
 
 function showVerdict(bin, sub, style) {
   $("sureBox").className = "verdict " + (style || bin);
@@ -469,9 +542,10 @@ function openLabel(saved, pred, wasWrong = false) {
   if (pred?.det_class) g.push(`sticker looked ${nice(pred.det_class)}`);
   $("guess").textContent = g.length ? "The " + g.join(", the ") + "." : "";
   const gpt = pred?.greenpt;
-  $("gptHint").hidden = !gpt;
-  if (gpt) $("gptHint").innerHTML = `GreenPT thinks: <b>${esc(gpt.bin)}</b>${gpt.item ? " · " + esc(gpt.item) : ""}`
-    + ` (${pct(gpt.confidence)})${gpt.reason ? "<br>" + esc(gpt.reason) : ""}`;
+  $("gptHint").hidden = true;
+  $("gptBig").hidden = !gpt;  // GreenPT's answer up top, so it's the first thing you see
+  if (gpt) $("gptBig").innerHTML = `GreenPT thinks <b style="color:var(--${esc(gpt.bin)})">${esc(gpt.bin)}</b>`
+    + ` · ${pct(gpt.confidence)} sure${gpt.item ? `<br>${esc(gpt.item)}` : ""}${gpt.reason ? ` · ${esc(gpt.reason)}` : ""}`;
   $("item").value = gpt?.item || "";
   document.querySelectorAll("#bin button, #condition button").forEach(b => b.classList.remove("on"));
   show("label"); paint();
@@ -683,6 +757,7 @@ $("histList").addEventListener("click", async (e) => {
     }
   } catch (e) { /* older server: act as admin */ }
   $("menuBtn").hidden = !ADMIN;
+  paintAuto();
   startCamera();
   refresh();
 })();
