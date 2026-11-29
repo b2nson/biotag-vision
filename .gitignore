@@ -8,8 +8,6 @@ __pycache__/
 runs/
 data/*
 !data/real/
-data/real/*
-!data/real/.keep
 logs/
 .venv/
 .pytest_cache/
