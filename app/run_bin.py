@@ -292,6 +292,7 @@ def main():
         raise SystemExit(CSI_HELP if csi else f"Could not open source {args.source}")
 
     win = "BioTag"
+    want_full = args.fullscreen and not args.no_display  # the f key flips it
     if not args.no_display:
         cv2.namedWindow(win, cv2.WINDOW_NORMAL)
         if args.fullscreen:
@@ -402,19 +403,22 @@ def main():
         if not args.no_display:
             cv2.imshow(win, draw(frame, dets[:3], state, counts, fps))
             # GTK builds (JetPack's OpenCV) drop the request while the window is still being mapped, and
-            # GNOME may maximize it instead, so keep asking for the first ~10 s until it sticks.
-            if args.fullscreen and n <= 300 and n % 15 == 1 and \
-                    cv2.getWindowProperty(win, cv2.WND_PROP_FULLSCREEN) != cv2.WINDOW_FULLSCREEN:
-                cv2.setWindowProperty(win, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
+            # GNOME maximizes it instead when the bin starts with the desktop. About once a second, check
+            # where the window really is: full screen sits at the top-left corner; if not, ask again.
+            if want_full and n % 30 == 1:
+                x, y, _, _ = cv2.getWindowImageRect(win)
+                if x > 0 or y > 0:
+                    cv2.setWindowProperty(win, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_NORMAL)
+                    cv2.setWindowProperty(win, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
             key = cv2.waitKey(1) & 0xFF
             if key in (ord("q"), 27):
                 break
             if key == ord("r"):
                 counts.clear()
             if key == ord("f"):
-                full = cv2.getWindowProperty(win, cv2.WND_PROP_FULLSCREEN) == cv2.WINDOW_FULLSCREEN
+                want_full = not want_full
                 cv2.setWindowProperty(win, cv2.WND_PROP_FULLSCREEN,
-                                      cv2.WINDOW_NORMAL if full else cv2.WINDOW_FULLSCREEN)
+                                      cv2.WINDOW_FULLSCREEN if want_full else cv2.WINDOW_NORMAL)
         elif n % 30 == 0:
             print(f"{fps:5.1f} FPS  {state['info'][0]}")
         if args.max_frames and n >= args.max_frames:
