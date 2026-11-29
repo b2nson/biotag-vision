@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Make fresh synthetic data, then train detector and classifier, finishing by 6 AM."""
+"""Make fresh synthetic data, add the real photos, then train detector and classifier, finishing by 6 AM."""
 import ctypes
 import datetime as dt
 import os
@@ -58,6 +58,7 @@ if hours_until(end) > 8:
     sys.exit(1)
 
 run("scripts/make_synthetic.py", "--n", "20000")
+run("scripts/prepare_real.py")  # real phone photos -> train/val + classifier crops
 
 # leave about 50 min for the classifier and 10 min of slack for final checks
 det_hours = hours_until(end) - 1.0

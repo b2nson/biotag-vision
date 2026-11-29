@@ -29,6 +29,7 @@ def main():
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--hours", type=float, default=None, help="train for this long (overrides --epochs)")
     ap.add_argument("--patience", type=int, default=None, help="early-stop patience, 0 = never")
+    ap.add_argument("--real-test", default="data/cls_real_test", help="real test crops from prepare_real.py")
     args = ap.parse_args()
 
     model = YOLO(args.model)
@@ -43,6 +44,26 @@ def main():
     m = YOLO("models/biotag_cls.pt").val(data=str(Path(args.data).resolve()), imgsz=args.imgsz,
                                           device=args.device, plots=False)
     print(f"saved models/biotag_cls.pt   top1={m.top1:.3f}")
+    score_real_test(Path(args.real_test), args.imgsz, args.device)
+
+
+def score_real_test(d: Path, imgsz, device):
+    """Bin accuracy on crops of real test photos (made by scripts/prepare_real.py)."""
+    crops = [(p, p.parent.name) for p in sorted(d.glob("*/*.jpg"))] if d.exists() else []
+    if not crops:
+        print("no real test photos to score (run scripts/prepare_real.py after taking some)")
+        return
+    m = YOLO("models/biotag_cls.pt")
+    right, per_bin = 0, {}
+    for i in range(0, len(crops), 64):
+        batch = crops[i:i + 64]
+        for (p, truth), r in zip(batch, m.predict([str(p) for p, _ in batch], imgsz=imgsz, device=device, verbose=False)):
+            ok = m.names[int(r.probs.top1)] == truth
+            right += ok
+            n, k = per_bin.get(truth, (0, 0))
+            per_bin[truth] = (n + 1, k + ok)
+    detail = "  ".join(f"{b} {k}/{n}" for b, (n, k) in sorted(per_bin.items()))
+    print(f"real test photos:            bin accuracy {right}/{len(crops)} = {right / len(crops):.0%}   ({detail})")
 
 
 if __name__ == "__main__":

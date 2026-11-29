@@ -46,7 +46,15 @@ The phone shows the live camera. Point it at a BioTag and tap **Detect**: the PC
 - **No sticker found, the classifier is unsure, or you tapped Wrong:** the photo is saved straight away to `data/real/images/test/`. Pick the right bin and sticker condition, and drag a box around the sticker if the detector didn't find one. The label file is written with your answers.
 - **No box:** the photo moves to `data/real/needs_box/` so the test set only holds labeled photos. Tap it under Recent later to add the box.
 
-Every photo is logged in `data/real/photos.csv` with its bin, condition, item and what the model predicted. Test photos are never trained on: `train_detector.py` scores them as a held-out set at the end.
+Every photo is logged in `data/real/photos.csv` with its bin, condition, item and what the model predicted.
+
+## Training on real photos
+
+```bash
+python scripts/prepare_real.py    # train_overnight.py runs this for you
+```
+
+This moves about 65% of the labeled test photos to `train/` and 15% to `val/`. The other 20% stay in `test/` and are never trained on. The choice comes from each file name, so running it again never moves a photo twice. It also crops every real sticker into the classifier's data (`data/cls/<split>/<bin>/real_*.jpg`, 10 copies each), so the bin classifier learns from real stickers, not only synthetic ones. After training, `train_detector.py` and `train_classifier.py` each print a separate score for the real test photos.
 
 ## Next steps
 

@@ -194,7 +194,7 @@ def label_photo(split, name, bin_, cond, item, box):
 
 
 def photo_path(split, name):
-    return (REAL / "images" / "test" if split == "test" else REAL / "needs_box") / name
+    return (REAL / "needs_box" if split == "needs_box" else REAL / "images" / split) / name
 
 
 def delete_photo(split, name):
@@ -209,9 +209,10 @@ def stats():
     rows = read_rows()
     counts = {b: 0 for b in BINS}
     for r in rows:
-        if r["split"] == "test" and r["bin"] in counts:
+        if r["split"] in ("test", "train", "val") and r["bin"] in counts:
             counts[r["bin"]] += 1
     return {"counts": counts,
+            "training": sum(r["split"] in ("train", "val") for r in rows),
             "unlabeled": sum(r["bin"] == "unlabeled" for r in rows),
             "needs_box": sum(r["split"] == "needs_box" for r in rows),
             "recent": rows[-12:][::-1]}
@@ -243,7 +244,10 @@ class Handler(BaseHTTPRequestHandler):
         elif u.path.startswith("/photos/"):
             parts = u.path.split("/")
             try:
-                check_name(parts[2], parts[3])
+                if parts[2] not in ("train", "val"):  # scripts/prepare_real.py moves photos there
+                    check_name(parts[2], parts[3])
+                elif not NAME_RE.fullmatch(parts[3]):
+                    raise ValueError
                 p = photo_path(parts[2], parts[3])
                 if not p.exists():
                     raise ValueError

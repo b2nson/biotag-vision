@@ -174,7 +174,7 @@
     </div>
   </div>
 
-  <div class="label">Test set</div>
+  <div class="label">Labeled photos</div>
   <div class="tiles" id="tiles"></div>
   <div class="todo" id="todo"></div>
   <div class="label">Recent</div>
@@ -399,6 +399,7 @@ async function refresh() {
   const todo = [];
   if (s.unlabeled) todo.push(`<b>${s.unlabeled}</b> waiting for a label (tap them below)`);
   if (s.needs_box) todo.push(`<b>${s.needs_box}</b> in needs_box without a sticker box`);
+  if (s.training) todo.push(`${s.training} moved to training by prepare_real.py`);
   $("todo").innerHTML = todo.join(" · ");
   $("recent").innerHTML = s.recent.length ? s.recent.map(r => `
     <figure data-split="${r.split}" data-file="${r.file}">
