@@ -17,13 +17,16 @@ Run (on the Jetson, after export_trt.py):
   python app/run_bin.py ... --serial /dev/ttyUSB0 --trigger  # only decide when the ESP32 says the beam broke
   python app/run_bin.py ... --source csi                     # Pi Camera v2 (IMX219) on CAM0; csi:1 for CAM1
   python app/run_bin.py ... --source csi --flip 2            # camera mounted upside down
+  python app/run_bin.py ... --source csi --servo             # recycle lid servo on Jetson pin 33, no ESP32
 Test on a laptop with the .pt files and a video/image instead of a camera:
   python app/run_bin.py --det models/biotag_det.pt --cls models/biotag_cls.pt --source test.mp4
 Keys: q / Esc quit, r reset counters, f toggle fullscreen.
 """
 import argparse
+import atexit
 import csv
 import json
+import sys
 import time
 from collections import Counter, deque
 from datetime import datetime
@@ -40,6 +43,23 @@ BIN_BYTES = {"recycle": b"R", "compost": b"C", "landfill": b"T"}
 # Rcycl product code -> bin. Same table the Jetson app uses, copied from the Rcycl phone app.
 RCYCL_CODES = Path(__file__).resolve().parents[1] / "jetson" / "biotag" / "rcycl_codes.json"
 LETTER_TO_BIN = {"R": "recycle", "C": "compost", "L": "landfill"}
+BIN_TO_LETTER = {v: k for k, v in LETTER_TO_BIN.items()}
+
+
+def make_servo(args):
+    """Lid servo on a Jetson PWM pin, reusing the Jetson app's ServoLid (75 -> 165 -> 75 by default)."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "jetson"))
+    from biotag.config import DEFAULTS
+    from biotag.servo_lid import ServoLid
+    bad = [b for b in args.servo_bins.split(",") if b not in BIN_TO_LETTER]
+    if bad:
+        raise SystemExit(f"--servo-bins: unknown bin {bad} (use recycle, compost, landfill)")
+    cfg = dict(DEFAULTS["servo"], pin=args.servo_pin,
+               bins=[BIN_TO_LETTER[b] for b in args.servo_bins.split(",")])
+    lid = ServoLid(cfg).start()
+    print(f"servo lid on pin {lid.pin} for {args.servo_bins}: {lid.rest:.0f} -> {lid.open:.0f} -> {lid.rest:.0f}")
+    atexit.register(lid.stop)          # back to rest and release the pin, however we exit
+    return lid
 
 
 # ----------------------------------------------------------------- helpers
@@ -229,6 +249,10 @@ def main():
     ap.add_argument("--no-decode", action="store_true", help="skip QR decoding, always use the classifier")
     ap.add_argument("--serial", default=None, help="ESP32 port, e.g. /dev/ttyUSB0 or /dev/ttyACM0")
     ap.add_argument("--baud", type=int, default=115200)
+    ap.add_argument("--servo", action="store_true",
+                    help="cycle a lid servo on a Jetson PWM pin (75 -> 165 -> 75) when an item is sorted")
+    ap.add_argument("--servo-pin", type=int, default=33, help="BOARD pin with PWM enabled (15, 32 or 33)")
+    ap.add_argument("--servo-bins", default="recycle", help="bins that cycle the servo, comma separated")
     ap.add_argument("--trigger", action="store_true", help="decide only after the ESP32 sends 'B' (beam broken)")
     ap.add_argument("--fullscreen", action="store_true")
     ap.add_argument("--no-display", action="store_true")
@@ -242,6 +266,7 @@ def main():
     codes = load_rcycl_codes(args.codes)
     qr = cv2.QRCodeDetector()
     ser = Serial(args.serial, args.baud)
+    lid = make_servo(args) if args.servo else None
 
     Path(args.log).parent.mkdir(parents=True, exist_ok=True)
     new_log = not Path(args.log).exists()
@@ -340,6 +365,9 @@ def main():
             b, src, conf, cond, dconf, payload = commit
             counts[b] += 1
             ser.send_bin(b, counts)
+            if lid is not None and b in args.servo_bins.split(","):
+                if not lid.open_lid(BIN_TO_LETTER[b]):
+                    print("[servo] lid still cycling, skipped")
             log.writerow([datetime.now().isoformat(timespec="seconds"), b, src, f"{conf:.3f}", cond, f"{dconf:.3f}", payload])
             logf.flush()
             state["banner_bin"] = b
