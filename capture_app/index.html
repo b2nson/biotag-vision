@@ -103,6 +103,13 @@
   .toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translateX(-50%);
     background: var(--bad); color: #fff; padding: 10px 16px; border-radius: 10px; font-size: 14px; display: none; max-width: 90vw; }
   .toast.ok { background: var(--compost); }
+  .pubnote { font-size: 13px; color: var(--muted); margin: 10px 2px 0; }
+  .savenote { font-size: 13px; color: var(--muted); margin: 8px 2px 0; }
+  .again { width: 100%; margin-top: 10px; padding: 14px; font-size: 16px; font-weight: 600; }
+  .pubstats { margin-top: 18px; font-size: 14px; color: var(--muted); text-align: center; }
+  .pubstats b { color: var(--text); }
+  .gpt { margin-top: 10px; padding: 10px 12px; border: 1px dashed var(--line); border-radius: 10px; font-size: 14px; }
+  .gpt b { text-transform: capitalize; }
 </style>
 </head>
 <body>
@@ -127,14 +134,18 @@
     <button class="secondary" id="pick" title="Choose a photo">Photos</button>
   </div>
   <input type="file" id="file" accept="image/*" hidden>
+  <p class="pubnote" id="pubNote" hidden>Point at any piece of trash, with or without a BioTag. Photos of items
+    without a BioTag are kept to help train BioTag, so please don't photograph people.</p>
 
-  <!-- result: confident -->
+  <!-- result: confident (or, for visitors, any answer) -->
   <div id="sure" hidden>
     <div class="verdict" id="sureBox"><div class="big" id="sureBin"></div><div class="sub" id="sureSub"></div></div>
-    <div class="two">
+    <div class="savenote" id="saveNote" hidden></div>
+    <div class="two" id="judge">
       <button class="ghost" id="right">Correct</button>
       <button class="ghost danger" id="wrong">Wrong</button>
     </div>
+    <button class="ghost again" id="again" hidden>Scan another</button>
   </div>
 
   <!-- result: not sure -> label it -->
@@ -169,6 +180,7 @@
     <div class="label">Sticker box</div>
     <div class="boxrow"><span id="boxText"></span><button class="ghost" id="clearBox">Clear</button></div>
     <div class="guess" id="guess"></div>
+    <div class="gpt" id="gptHint" hidden></div>
 
     <div class="formbtns">
       <button class="primary" id="saveLabel" disabled>Save label</button>
@@ -176,6 +188,8 @@
     </div>
   </div>
 
+  <div id="pubStats" class="pubstats" hidden></div>
+  <div id="adminStats">
   <div class="label">Detected this session</div>
   <div class="tiles" id="detTiles"></div>
   <div class="label">Labeled photos</div>
@@ -185,6 +199,7 @@
   <div class="todo" id="todo"></div>
   <div class="label">Recent</div>
   <div class="recent" id="recent"></div>
+  </div>
 </main>
 <div class="toast" id="toast"></div>
 
@@ -193,6 +208,7 @@ const $ = (id) => document.getElementById(id);
 const BIN_COLORS = { recycle: "var(--recycle)", compost: "var(--compost)", landfill: "var(--landfill)" };
 let stream = null;
 let current = null;   // { canvas, blob, pred, saved, box, bin, condition }
+let ADMIN = true;     // from /api/config: visitors in public mode can only scan
 
 /* ---------- helpers ---------- */
 function toast(msg, ok = false) {
@@ -200,6 +216,7 @@ function toast(msg, ok = false) {
   clearTimeout(toast.t); toast.t = setTimeout(() => (t.style.display = "none"), 3500);
 }
 const pct = (v) => Math.round(v * 100) + "%";
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const nice = (c) => (c || "").replace("biotag_", "");
 
 async function api(path, opts = {}) {
@@ -215,7 +232,8 @@ function show(mode) {  // camera | sure | label
   $("shot").hidden = cam; $("sure").hidden = mode !== "sure"; $("labelForm").hidden = mode !== "label";
   $("shot").classList.toggle("drawing", mode === "label");
   $("nocam").hidden = !cam || !!stream;
-  $("hint").textContent = cam ? (stream ? "Point at the BioTag sticker" : "")
+  $("pubNote").hidden = ADMIN || !cam;
+  $("hint").textContent = cam ? (stream ? (ADMIN ? "Point at the BioTag sticker" : "Point at the trash item") : "")
     : mode === "label" ? "Drag on the photo to box the sticker" : "";
   $("hint").hidden = !$("hint").textContent;
   if (cam) { current = null; window.scrollTo({ top: 0, behavior: "smooth" }); }
@@ -304,10 +322,17 @@ async function detect(canvas) {
     current.pred = pred; current.box = pred.box;
     if (pred.confident) {
       current.mode = "sure"; current.bin = pred.bin;
-      $("sureBox").className = "verdict " + pred.bin;
-      $("sureBin").textContent = pred.bin.toUpperCase();
-      $("sureSub").textContent = pred.src === "TAG" ? "Read from the code on the tag" : `Read by AI · ${pct(pred.bin_conf)} sure`;
-      show("sure"); paint();
+      showVerdict(pred.bin, pred.src === "TAG" ? "Read from the code on the tag" : `Read by AI · ${pct(pred.bin_conf)} sure`);
+    } else if (!ADMIN) {
+      const g = pred.greenpt;
+      current.mode = "sure"; current.bin = g ? g.bin : "landfill";
+      if (pred.src === "NO_TAG") current.box = null;
+      showVerdict(current.bin, g
+        ? `${g.item ? g.item + " · " : ""}identified by AI${g.reason ? ": " + g.reason : ""}`
+        : "Couldn't tell. When in doubt, use landfill.", g ? null : "unsure");
+      $("saveNote").hidden = false;
+      $("saveNote").textContent = pred.save_note === "saved" ? "Thanks! This photo was added to the BioTag dataset."
+        : pred.save_note ? pred.save_note.replace(/^not saved: /, "Photo not kept: ") + "." : "";
     } else {
       openLabel(pred.saved, pred);
     }
@@ -317,6 +342,15 @@ async function detect(canvas) {
     $("busy").hidden = true; $("detect").disabled = false;
   }
 }
+
+function showVerdict(bin, sub, style) {
+  $("sureBox").className = "verdict " + (style || bin);
+  $("sureBin").textContent = bin.toUpperCase();
+  $("sureSub").textContent = sub;
+  $("judge").hidden = !ADMIN; $("again").hidden = ADMIN; $("saveNote").hidden = true;
+  show("sure"); paint();
+}
+$("again").addEventListener("click", () => { show("camera"); refresh(); });
 
 $("detect").addEventListener("click", () => {
   const v = $("video");
@@ -365,7 +399,11 @@ function openLabel(saved, pred, wasWrong = false) {
   if (pred?.bin) g.push(`model guessed ${pred.bin} (${pct(pred.bin_conf)})`);
   if (pred?.det_class) g.push(`sticker looked ${nice(pred.det_class)}`);
   $("guess").textContent = g.length ? "The " + g.join(", the ") + "." : "";
-  $("item").value = "";
+  const gpt = pred?.greenpt;
+  $("gptHint").hidden = !gpt;
+  if (gpt) $("gptHint").innerHTML = `GreenPT thinks: <b>${esc(gpt.bin)}</b>${gpt.item ? " · " + esc(gpt.item) : ""}`
+    + ` (${pct(gpt.confidence)})${gpt.reason ? "<br>" + esc(gpt.reason) : ""}`;
+  $("item").value = gpt?.item || "";
   document.querySelectorAll("#bin button, #condition button").forEach(b => b.classList.remove("on"));
   show("label"); paint();
   $("labelForm").scrollIntoView({ behavior: "smooth", block: "start" });
@@ -418,6 +456,11 @@ $("discard").addEventListener("click", async () => {
 /* ---------- stats + recent ---------- */
 async function refresh() {
   const s = await api("/api/stats");
+  if (!ADMIN) {
+    $("pubStats").innerHTML = s.collected ? `<b>${s.collected}</b> photos collected so far` : "";
+    return;
+  }
+  const cap = s.storage_cap_mb ? ` · storage ${s.storage_mb} / ${s.storage_cap_mb} MB` : "";
   const tiles = (counts) => ["recycle", "compost", "landfill"].map(b =>
     `<div class="tile"><div class="n">${counts[b]}</div><div class="t"><span class="dot" style="background:${BIN_COLORS[b]}"></span>${b}</div></div>`).join("");
   $("detTiles").innerHTML = tiles(s.detected);
@@ -427,7 +470,8 @@ async function refresh() {
   if (s.unlabeled) todo.push(`<b>${s.unlabeled}</b> waiting for a label (tap them below)`);
   if (s.needs_box) todo.push(`<b>${s.needs_box}</b> in needs_box without a sticker box`);
   if (s.training) todo.push(`${s.training} moved to training by prepare_real.py`);
-  $("todo").innerHTML = todo.join(" · ");
+  if (s.greenpt_saved) todo.push(`${s.greenpt_saved} no-tag photos labeled by GreenPT (check them)`);
+  $("todo").innerHTML = todo.join(" · ") + cap;
   $("recent").innerHTML = s.recent.length ? s.recent.map(r => `
     <figure data-split="${r.split}" data-file="${r.file}">
       <img loading="lazy" src="/photos/${r.split}/${r.file}" alt="">
@@ -450,8 +494,20 @@ $("recent").addEventListener("click", async (e) => {
   window.scrollTo({ top: 0, behavior: "smooth" });
 });
 
-startCamera();
-refresh();
+(async () => {
+  try {
+    const c = await api("/api/config");
+    ADMIN = c.admin;
+    if (!ADMIN) {
+      $("adminStats").hidden = true; $("pubStats").hidden = false; $("pubNote").hidden = false;
+      document.querySelector("h1 span").textContent = "Sort";
+    } else if (c.public) {
+      $("conn").dataset.admin = "1";
+    }
+  } catch (e) { /* older server: act as admin */ }
+  startCamera();
+  refresh();
+})();
 </script>
 </body>
 </html>

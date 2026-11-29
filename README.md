@@ -50,6 +50,26 @@ The phone shows the live camera. Point it at a BioTag and tap **Detect**: the PC
 
 The counters show detections since the server started, labeled photos per bin, and no-tag photos per bin. Every photo is logged in `data/real/photos.csv` with its bin, condition, item, what the model predicted, and `source` (`confirmed` for a Correct tap).
 
+### Items with no BioTag (GreenPT)
+
+When the detector finds no sticker, the server can ask a GreenPT vision model (`glm-5.3-flash`) to name the item and its bin. Put your GreenPT API key in `capture_app/.greenpt_key`, which git ignores, or in the `GREENPT_API_KEY` environment variable. Never put it in `index.html` or commit it. Without a key, everything else works as before.
+
+### Sharing the app publicly
+
+```bash
+python capture_app/server.py --public --http      # Tailscale Funnel adds https
+tailscale funnel 8000                             # prints a public https://….ts.net link
+```
+
+Funnel has to be turned on once in the Tailscale admin console. In public mode:
+
+- **Visitors can only scan.** A BioTag answer is shown and nothing is saved. For an item with no BioTag, GreenPT names the item and bin, and the photo is saved to `data/real/no_tag/<bin>/` with `source` set to `greenpt`. An unreadable sticker is saved to the test set for you to label.
+- **Rate limits per visitor:** 10 scans a minute, 150 a day, 40 GreenPT lookups a day and 60 saved photos a day. There's also a cap of 400 GreenPT lookups a day for everyone combined, to control cost. Limits reset when the server restarts.
+- **Storage cap:** visitors' photos stop being saved once `data/real` reaches `--max-storage-gb` (default 5). Scanning still works.
+- **You are the admin:** the server prints an admin link (`/?admin=…`, key in `capture_app/.admin_key`). Open it once on each of your devices to get the full app: labeling, deleting, browsing photos, and no limits. Delete `.admin_key` to make a new one.
+
+GreenPT's bins can be wrong, so check the `source = greenpt` photos before training an item classifier on them.
+
 ## Training on real photos
 
 ```bash

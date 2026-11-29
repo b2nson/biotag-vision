@@ -29,22 +29,46 @@ Then open the printed https:// address on your phone. Phones only allow the
 live camera over HTTPS, so the server makes a self-signed certificate: the
 first time, tap "Advanced" -> "Proceed" on the warning page.
 
+Items with no sticker: if a GreenPT key is set (GREENPT_API_KEY, or the file
+capture_app/.greenpt_key), the photo is sent to a GreenPT vision model, which
+names the item and its bin. You see that as a suggestion when labeling.
+
+Public mode (--public), for sharing the app with anyone, e.g. through
+`tailscale funnel`: visitors can only scan. A sticker answer is shown and
+nothing is saved. An item with no sticker is identified by GreenPT and the
+photo is saved to data/real/no_tag/<bin>/ (source "greenpt") to grow the
+dataset. An unsure sticker is saved to the test set for you to label. Visitors
+are rate limited, public saving stops at --max-storage-gb, and labeling,
+deleting and browsing photos need the admin link printed at startup
+(key in capture_app/.admin_key).
+
 Options:
-  --port 8000      port to listen on
-  --http           plain http (live camera only works on the PC itself, or
-                   behind `tailscale serve`; phones fall back to the photo picker)
-  --det / --cls    models (default models/biotag_det.pt and models/biotag_cls.pt)
+  --port 8000         port to listen on
+  --http              plain http (live camera only works on the PC itself, or
+                      behind `tailscale serve/funnel`; phones fall back to the photo picker)
+  --det / --cls       models (default models/biotag_det.pt and models/biotag_cls.pt)
+  --public            public mode (see above)
+  --max-storage-gb 5  stop saving visitors' photos once data/real is this big
+  --greenpt-model     GreenPT vision model (default glm-5.3-flash)
 """
 import argparse
+import base64
 import csv
+import hmac
 import json
+import os
 import re
+import secrets
 import shutil
 import socket
 import ssl
 import subprocess
 import sys
 import threading
+import time
+import urllib.error
+import urllib.request
+from collections import deque
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -52,7 +76,7 @@ from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parent.parent
 HERE = Path(__file__).resolve().parent
-REAL = ROOT / "data" / "real"
+REAL = Path(os.environ.get("BIOTAG_REAL_DIR") or ROOT / "data" / "real")  # override for testing
 CSV_PATH = REAL / "photos.csv"
 CERT_DIR = HERE / ".cert"
 CSV_FIELDS = ["file", "split", "bin", "condition", "item", "taken_at", "box_found",
@@ -65,9 +89,159 @@ SPLITS = ["test", "needs_box", NO_TAG]
 NAME_RE = re.compile(r"[a-z0-9_-]+\.jpg")
 MAX_UPLOAD = 25 * 1024 * 1024
 
-pipe = None  # Pipeline, set in main()
+PUBLIC_MAX_UPLOAD = 8 * 1024 * 1024
+ADMIN_KEY_FILE = HERE / ".admin_key"
+GREENPT_KEY_FILE = HERE / ".greenpt_key"
+
+# Visitor limits in public mode: (max requests, window in seconds)
+LIMITS = {
+    "detect_min": (10, 60),          # scans per visitor per minute
+    "detect_day": (150, 86400),      # scans per visitor per day
+    "greenpt_day": (40, 86400),      # GreenPT lookups per visitor per day
+    "greenpt_all_day": (400, 86400), # GreenPT lookups for everyone per day (cost guard)
+    "save_day": (60, 86400),         # photos saved per visitor per day
+}
+
+pipe = None     # Pipeline, set in main()
+greenpt = None  # GreenPT, or None when no key is set
+CFG = {"public": False, "admin_key": "", "max_storage": 5 * 1024 ** 3}
 file_lock = threading.Lock()
 detected = {b: 0 for b in BINS}  # confident answers since the server started
+
+
+# ----------------------------------------------------------- rate limiting
+class Limiter:
+    """Sliding-window counters, kept in memory (reset when the server restarts)."""
+
+    def __init__(self):
+        self.hits, self.lock = {}, threading.Lock()
+
+    def check(self, key, limit, window, take=True):
+        """Return 0 if allowed (and count it when take), else seconds until allowed."""
+        now = time.time()
+        with self.lock:
+            q = self.hits.setdefault(key, deque())
+            while q and q[0] <= now - window:
+                q.popleft()
+            if len(q) >= limit:
+                return max(1, int(q[0] + window - now) + 1)
+            if take:
+                q.append(now)
+            if len(self.hits) > 50000:  # drop idle visitors
+                self.hits = {k: v for k, v in self.hits.items() if v}
+            return 0
+
+
+limiter = Limiter()
+
+
+class RateLimited(Exception):
+    def __init__(self, msg, retry):
+        super().__init__(msg)
+        self.retry = retry
+
+
+def limit(ip, *names):
+    """Check several limits at once and only count them if all pass."""
+    keys = [(n, n if n.endswith("_all_day") else f"{n}:{ip}") for n in names]
+    for n, k in keys:
+        wait = limiter.check(k, *LIMITS[n], take=False)
+        if wait:
+            raise RateLimited({"detect_min": "Too many scans. Wait a moment.",
+                               "detect_day": "Daily scan limit reached. Try again tomorrow.",
+                               "greenpt_day": "Daily AI lookup limit reached.",
+                               "greenpt_all_day": "The AI lookup is busy today.",
+                               "save_day": "Daily photo limit reached."}[n], wait)
+    for n, k in keys:
+        limiter.check(k, *LIMITS[n])
+
+
+# ---------------------------------------------------------- storage cap
+_usage = {"bytes": 0, "at": 0.0}
+
+
+def storage_used(fresh=False):
+    """Bytes under data/real, recounted at most every 30 s."""
+    if fresh or time.time() - _usage["at"] > 30:
+        total = 0
+        for root, _, files in os.walk(REAL):
+            for f in files:
+                try:
+                    total += os.path.getsize(os.path.join(root, f))
+                except OSError:
+                    pass
+        _usage.update(bytes=total, at=time.time())
+    return _usage["bytes"]
+
+
+def storage_full(extra=0):
+    return storage_used() + extra > CFG["max_storage"]
+
+
+def note_saved(n):
+    _usage["bytes"] += n
+
+
+# ----------------------------------------------------------------- GreenPT
+GREENPT_PROMPT = (
+    "You sort trash for a smart bin with three bins: recycle, compost, landfill. "
+    "Look at the photo and identify the main discarded item. Use common US curbside rules: "
+    "clean plastic bottles, jugs and tubs, metal cans, glass bottles and jars, paper and cardboard -> recycle; "
+    "food scraps, napkins, paper towels, uncoated food-soiled paper and fiber takeout boxes -> compost; "
+    "plastic film and bags, wrappers, chip bags, foam, coated cups, mixed materials -> landfill. "
+    "If you can't tell or there is no trash item, answer landfill with low confidence. "
+    'Reply with JSON only: {"item": "<2-4 words>", "bin": "recycle|compost|landfill", '
+    '"confidence": <0 to 1>, "reason": "<one short sentence>"}'
+)
+
+
+class GreenPT:
+    """Ask a GreenPT vision model (OpenAI-compatible API) which bin an item goes in."""
+
+    def __init__(self, key, model, base="https://api.greenpt.ai/v1"):
+        self.key, self.model, self.base = key, model, base.rstrip("/")
+
+    def classify(self, data: bytes) -> dict | None:
+        import cv2
+        import numpy as np
+        img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+        if img is None:
+            return None
+        s = min(1.0, 1024 / max(img.shape[:2]))  # smaller image = fewer tokens
+        if s < 1:
+            img = cv2.resize(img, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
+        ok, jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 85])
+        url = "data:image/jpeg;base64," + base64.b64encode(jpg.tobytes()).decode()
+        body = {"model": self.model, "temperature": 0, "max_tokens": 400, "stream": False,
+                "messages": [{"role": "user", "content": [
+                    {"type": "text", "text": GREENPT_PROMPT},
+                    {"type": "image_url", "image_url": {"url": url}}]}]}
+        req = urllib.request.Request(self.base + "/chat/completions", data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json",
+                                              "Authorization": f"Bearer {self.key}"})
+        try:
+            with urllib.request.urlopen(req, timeout=40) as r:
+                text = json.load(r)["choices"][0]["message"]["content"] or ""
+        except urllib.error.HTTPError as e:
+            print(f"  GreenPT error {e.code}: {e.read()[:200]!r}")
+            return None
+        except (urllib.error.URLError, TimeoutError, KeyError, IndexError, ValueError) as e:
+            print(f"  GreenPT failed: {e!r}")
+            return None
+        m = re.findall(r"\{[^{}]*\}", text)
+        try:
+            out = json.loads(m[-1]) if m else None
+        except ValueError:
+            out = None
+        if not isinstance(out, dict) or out.get("bin") not in BINS:
+            print(f"  GreenPT gave no usable answer: {text[:120]!r}")
+            return None
+        try:
+            conf = min(1.0, max(0.0, float(out.get("confidence", 0.5))))
+        except (TypeError, ValueError):
+            conf = 0.5
+        return {"bin": out["bin"], "item": str(out.get("item", ""))[:60],
+                "reason": str(out.get("reason", ""))[:200], "confidence": conf}
 
 
 # ------------------------------------------------------------------ models
@@ -198,6 +372,25 @@ def save_pending(data: bytes, pred: dict | None) -> dict:
     return row
 
 
+def save_greenpt(data: bytes, gpt: dict, pred: dict) -> dict:
+    """An item with no sticker that GreenPT identified: keep it in data/real/no_tag/<bin>/."""
+    if not data.startswith(b"\xff\xd8"):
+        raise ValueError("expected a JPEG")
+    stamp = datetime.now()
+    bin_ = gpt["bin"]
+    name = f"{bin_}_{slug(gpt.get('item', ''))}_{stamp:%Y%m%d_%H%M%S_%f}"[:-3] + ".jpg"
+    d = REAL / NO_TAG / bin_
+    with file_lock:
+        d.mkdir(parents=True, exist_ok=True)
+        (d / name).write_bytes(data)
+        row = {"file": name, "split": NO_TAG, "bin": bin_, "condition": NO_TAG, "item": slug(gpt.get("item", "")),
+               "taken_at": stamp.isoformat(timespec="seconds"), "box_found": "no", **pred_fields(pred),
+               "pred_bin": bin_, "pred_src": "GREENPT", "pred_conf": f"{gpt['confidence']:.2f}",
+               "source": "greenpt"}
+        write_rows(read_rows() + [row])
+    return row
+
+
 def label_photo(split, name, bin_, cond, item, box):
     """Give a saved photo its bin/condition, and its label file if there is a box.
 
@@ -257,14 +450,18 @@ def delete_photo(split, name):
         write_rows([r for r in read_rows() if not (r["file"] == name and r["split"] == split)])
 
 
-def stats():
+def stats(admin=True):
     rows = read_rows()
     counts = {b: 0 for b in BINS}
     for r in rows:
         if r["split"] in ("test", "train", "val") and r["bin"] in counts:
             counts[r["bin"]] += 1
     no_tag = {b: sum(r["split"] == NO_TAG and r["bin"] == b for r in rows) for b in BINS}
+    if not admin:
+        return {"collected": sum(no_tag.values()) + sum(counts.values())}
     return {"counts": counts,
+            "storage_mb": round(storage_used() / 1024 ** 2), "storage_cap_mb": round(CFG["max_storage"] / 1024 ** 2),
+            "greenpt_saved": sum(r.get("source") == "greenpt" for r in rows),
             "detected": detected,
             "no_tag": no_tag,
             "training": sum(r["split"] in ("train", "val") for r in rows),
@@ -278,25 +475,61 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
 
-    def send_body(self, body: bytes, ctype: str, code=200, cache=None):
+    # ---- who is asking
+    def proxied(self):
+        return self.client_address[0] in ("127.0.0.1", "::1") and any(
+            self.headers.get(h) for h in ("X-Forwarded-For", "CF-Connecting-IP", "Tailscale-Funnel-Request"))
+
+    def client_ip(self):
+        """The visitor's IP. Proxy headers are only trusted from a tunnel running on this PC."""
+        if self.client_address[0] in ("127.0.0.1", "::1"):
+            ip = self.headers.get("CF-Connecting-IP") or (self.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+            if ip:
+                return ip
+        return self.client_address[0]
+
+    def is_admin(self):
+        if not CFG["public"]:
+            return True
+        m = re.search(r"(?:^|;\s*)biotag_admin=([A-Za-z0-9_-]+)", self.headers.get("Cookie", ""))
+        return bool(m) and hmac.compare_digest(m.group(1), CFG["admin_key"])
+
+    # ---- replies
+    def send_body(self, body: bytes, ctype: str, code=200, cache=None, extra=()):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Content-Type-Options", "nosniff")
         if cache:
             self.send_header("Cache-Control", cache)
+        for k, v in extra:
+            self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
 
-    def send_json(self, obj, code=200):
-        self.send_body(json.dumps(obj).encode(), "application/json", code)
+    def send_json(self, obj, code=200, extra=()):
+        self.send_body(json.dumps(obj).encode(), "application/json", code, extra=extra)
 
     def do_GET(self):
         u = urlparse(self.path)
+        q = {k: v[0] for k, v in parse_qs(u.query).items()}
         if u.path in ("/", "/index.html"):
+            if "admin" in q:  # one-time admin link: remember it in a cookie, then drop it from the address bar
+                ok = CFG["public"] and hmac.compare_digest(q["admin"], CFG["admin_key"])
+                cookie = []
+                if ok:
+                    secure = "; Secure" if (self.proxied() or isinstance(self.connection, ssl.SSLSocket)) else ""
+                    cookie = [("Set-Cookie", f"biotag_admin={CFG['admin_key']}; Path=/; Max-Age=31536000; "
+                                             f"HttpOnly; SameSite=Strict{secure}")]
+                    print(f"  admin signed in from {self.client_ip()}")
+                self.send_body(b"", "text/plain", 302, extra=[("Location", "/"), *cookie])
+                return
             self.send_body((HERE / "index.html").read_bytes(), "text/html; charset=utf-8", cache="no-store")
+        elif u.path == "/api/config":
+            self.send_json({"admin": self.is_admin(), "public": CFG["public"], "greenpt": greenpt is not None})
         elif u.path == "/api/stats":
-            self.send_json(stats())
-        elif u.path.startswith("/photos/"):
+            self.send_json(stats(self.is_admin()))
+        elif u.path.startswith("/photos/") and self.is_admin():
             parts = u.path.split("/")
             try:
                 if parts[2] not in ("train", "val"):  # scripts/prepare_real.py moves photos there
@@ -306,31 +539,58 @@ class Handler(BaseHTTPRequestHandler):
                 p = photo_path(parts[2], parts[3])
                 if not p.exists():
                     raise ValueError
-                self.send_body(p.read_bytes(), "image/jpeg", cache="max-age=3600")
+                self.send_body(p.read_bytes(), "image/jpeg", cache="private, max-age=3600")
             except (ValueError, IndexError):
                 self.send_error(404)
         else:
             self.send_error(404)
 
+    def ask_greenpt(self, data, admin, ip):
+        """GreenPT's answer for a photo, or None (no key, limit hit, or no usable answer)."""
+        if greenpt is None:
+            return None
+        if not admin:
+            try:
+                limit(ip, "greenpt_day", "greenpt_all_day")
+            except RateLimited:
+                return None
+        gpt = greenpt.classify(data)
+        if gpt:
+            print(f"  GreenPT: {gpt['bin']} ({gpt['item']}, {gpt['confidence']:.2f})")
+        return gpt
+
     def do_POST(self):
         u = urlparse(self.path)
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
+        admin, ip = self.is_admin(), self.client_ip()
         try:
+            if not admin and u.path != "/api/detect":
+                self.send_json({"error": "only the admin can do that"}, 403)
+                return
             n = int(self.headers.get("Content-Length", 0))
-            if n > MAX_UPLOAD:
+            if n > (MAX_UPLOAD if admin else PUBLIC_MAX_UPLOAD):
                 raise ValueError("photo too large")
+            if not admin:
+                limit(ip, "detect_min", "detect_day")
             data = self.rfile.read(n) if n else b""
 
             if u.path == "/api/detect":
                 pred = pipe.run(data)
                 pred["confident"] = pred["src"] in ("TAG", "AI")
-                if not pred["confident"]:
+                if pred["confident"]:
+                    with file_lock:
+                        detected[pred["bin"]] += 1
+                    print(f"  {pred['bin'].upper()} via {pred['src']} {pred['bin_conf']:.2f}" + ("" if admin else f"  [{ip}]"))
+                    self.send_json(pred)
+                    return
+                gpt = self.ask_greenpt(data, admin, ip)
+                pred["greenpt"] = gpt
+                if admin:
                     pred["saved"] = save_pending(data, pred)
                     print(f"  not sure ({pred['src']}) -> saved test/{pred['saved']['file']}")
                 else:
-                    with file_lock:
-                        detected[pred["bin"]] += 1
-                    print(f"  {pred['bin'].upper()} via {pred['src']} {pred['bin_conf']:.2f}")
+                    pred["saved"] = None
+                    pred["save_note"] = self.public_save(data, pred, gpt, ip)
                 self.send_json(pred)
             elif u.path == "/api/confirm":  # a confident answer was right: keep it as a labeled photo
                 pred = json.loads(q.get("pred", "{}") or "{}")
@@ -355,11 +615,33 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json({"ok": True})
             else:
                 self.send_error(404)
+        except RateLimited as e:
+            self.send_json({"error": str(e), "retry_after": e.retry}, 429, extra=[("Retry-After", str(e.retry))])
         except ValueError as e:
             self.send_json({"error": str(e)}, 400)
         except Exception as e:
             print(f"  error: {e!r}")
-            self.send_json({"error": f"server error: {e}"}, 500)
+            self.send_json({"error": "server error"} if not admin else {"error": f"server error: {e}"}, 500)
+
+    def public_save(self, data, pred, gpt, ip):
+        """Keep a visitor's photo for the dataset when it's useful. Returns a short note for the page."""
+        if pred["src"] == "NO_TAG" and gpt is None:
+            return "not saved: no sticker and no AI answer"
+        if storage_full(len(data)):
+            return "not saved: photo storage is full"
+        try:
+            limit(ip, "save_day")
+        except RateLimited:
+            return "not saved: daily photo limit reached"
+        if pred["src"] == "NO_TAG":
+            row = save_greenpt(data, gpt, pred)
+            print(f"  visitor photo -> no_tag/{row['bin']}/{row['file']} (GreenPT)  [{ip}]")
+        else:  # a sticker the models couldn't read: the admin labels it later
+            row = save_pending(data, {**pred, **({"bin": gpt["bin"], "src": "GREENPT", "bin_conf": gpt["confidence"]}
+                                                 if gpt else {})})
+            print(f"  visitor photo -> test/{row['file']} (needs a label)  [{ip}]")
+        note_saved(len(data))
+        return "saved"
 
 
 def lan_ips():
@@ -407,7 +689,7 @@ def ensure_cert(ips):
 
 
 def main():
-    global pipe
+    global pipe, greenpt
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--http", action="store_true", help="plain http instead of https")
@@ -415,10 +697,32 @@ def main():
     ap.add_argument("--cls", default=str(ROOT / "models" / "biotag_cls.pt"))
     ap.add_argument("--det-conf", type=float, default=0.40, help="same as run_bin.py")
     ap.add_argument("--cls-conf", type=float, default=0.65, help="below this the answer counts as unsure")
+    ap.add_argument("--public", action="store_true", help="visitors can only scan; admin link needed for the rest")
+    ap.add_argument("--max-storage-gb", type=float, default=5.0, help="stop saving visitors' photos past this")
+    ap.add_argument("--greenpt-model", default="glm-5.3-flash", help="GreenPT vision model")
+    ap.add_argument("--greenpt-url", default=os.environ.get("GREENPT_BASE_URL", "https://api.greenpt.ai/v1"))
     args = ap.parse_args()
 
     pipe = Pipeline(args.det, args.cls, args.det_conf, args.cls_conf)
     print(f"detector: {args.det}\nclassifier: {args.cls if pipe.cls else 'none (every tag counts as unsure)'}")
+
+    key = os.environ.get("GREENPT_API_KEY", "").strip() or (
+        GREENPT_KEY_FILE.read_text().strip() if GREENPT_KEY_FILE.exists() else "")
+    if key:
+        greenpt = GreenPT(key, args.greenpt_model, args.greenpt_url)
+        print(f"GreenPT: {args.greenpt_model} identifies items with no sticker")
+    else:
+        print("GreenPT: off (set GREENPT_API_KEY or put the key in capture_app/.greenpt_key)")
+
+    CFG["public"] = args.public
+    CFG["max_storage"] = int(args.max_storage_gb * 1024 ** 3)
+    if args.public:
+        if not ADMIN_KEY_FILE.exists():
+            ADMIN_KEY_FILE.write_text(secrets.token_urlsafe(24))
+        CFG["admin_key"] = ADMIN_KEY_FILE.read_text().strip()
+        print(f"PUBLIC MODE: visitors can only scan; {LIMITS['detect_min'][0]} scans/min and "
+              f"{LIMITS['detect_day'][0]}/day each; saving stops at {args.max_storage_gb:g} GB "
+              f"(now {storage_used(True) / 1024 ** 3:.2f} GB)")
 
     ips = lan_ips()
     srv = ThreadingHTTPServer(("0.0.0.0", args.port), Handler)
@@ -435,6 +739,9 @@ def main():
         print(f"open on your phone: {scheme}://{ip}:{args.port}")
     if scheme == "https":
         print('first time on the phone: tap "Advanced" -> "Proceed" on the certificate warning')
+    if args.public:
+        print(f"ADMIN: open <your address>/?admin={CFG['admin_key']} once on each of your devices")
+        print("       (keep it private; delete capture_app/.admin_key to make a new one)")
     print("Ctrl+C to stop")
     try:
         srv.serve_forever()
