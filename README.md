@@ -43,11 +43,13 @@ One-time setup. The venv has to use JetPack's OpenCV, because pip's `opencv-pyth
 ```bash
 python3 -m venv --system-site-packages .venv      # system packages = JetPack OpenCV
 .venv/bin/pip install -r requirements.txt
-.venv/bin/pip uninstall -y opencv-python numpy    # ultralytics pulls these in; use the system ones
+.venv/bin/pip uninstall -y opencv-python numpy scipy   # ultralytics pulls these in; use the system ones
+.venv/bin/pip install "ml_dtypes>=0.5,<0.6"            # onnx needs it; 0.6+ needs NumPy 2
 .venv/bin/python -c "import cv2, numpy; print(cv2.__version__, numpy.__version__)"   # expect 4.x, 1.26
+.venv/bin/python -c "import onnx, scipy.optimize"       # the TensorRT engine build needs both
 ```
 
-JetPack's OpenCV is built against NumPy 1.x. If NumPy 2 is in the venv, `import cv2` fails with "A module that was compiled using NumPy 1.x cannot be run in NumPy 2".
+JetPack's OpenCV is built against NumPy 1.x. If NumPy 2 is in the venv, `import cv2` fails with "A module that was compiled using NumPy 1.x cannot be run in NumPy 2". Everything else in the venv has to work with NumPy 1.26 too: pip's SciPy 1.14+ and `ml_dtypes` 0.6+ don't, and without them `update_models_jetson.py` can't build engines.
 
 Run the trained models on the camera:
 
