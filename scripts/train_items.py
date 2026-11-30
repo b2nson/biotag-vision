@@ -133,6 +133,22 @@ def main():
         print("WARNING: no data/real/empty/ frames. Without an 'empty' class run_bin.py only uses the "
               "item classifier with --trigger (break-beam). Run scripts/capture_empty.py to fix.")
     out = Path(args.out)
+    lock = out.with_name(out.name + ".lock")
+    if lock.exists():
+        try:
+            pid = int(lock.read_text())
+            os.kill(pid, 0)  # still running?
+            raise SystemExit(f"another train_items.py (pid {pid}) is using {out}/; wait for it or stop it first")
+        except (ValueError, ProcessLookupError, PermissionError, OSError):
+            pass  # stale lock from a run that died
+    lock.write_text(str(os.getpid()))
+    try:
+        run(args, pools, out)
+    finally:
+        lock.unlink(missing_ok=True)
+
+
+def run(args, pools, out):
     counts = build(pools, out, args.val, args.max_per_class, args.min_per_class, args.real_weight, args.seed)
     print(f"built {out}/")
     print(f"{'class':>10} {'train':>7} {'val':>6} {'own photos':>11}")
