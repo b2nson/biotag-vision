@@ -6,3 +6,4 @@ ultralytics>=8.4
 opencv-python
 numpy
 pyserial
+pyzbar               # second QR decoder for run_bin.py. Needs: sudo apt install libzbar0

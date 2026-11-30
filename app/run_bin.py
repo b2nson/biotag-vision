@@ -36,6 +36,11 @@ import cv2
 import numpy as np
 from ultralytics import YOLO
 
+try:  # second QR decoder, much better on blurry or stained tags (needs libzbar0)
+    from pyzbar import pyzbar as _zbar
+except Exception:
+    _zbar = None
+
 CONDITIONS = ["clean", "occluded", "stained", "damaged"]
 # BGR colours for the screen
 BIN_COLORS = {"recycle": (200, 120, 30), "compost": (60, 160, 60), "landfill": (110, 110, 110)}
@@ -106,19 +111,45 @@ def open_source(src, width, height, fps, flip=0):
     return cv2.VideoCapture(src), False
 
 
+_CLAHE = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8, 8))
+
+
+def _tag_variants(crop):
+    """The crop, then cleaned-up copies for faded, small, soft or unevenly lit tags.
+    Same idea as the Jetson app's TagReader."""
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY) if crop.ndim == 3 else crop
+    h, w = gray.shape[:2]
+    if max(h, w) < 400:  # small crops decode better when upscaled
+        s = 400 / max(h, w)
+        gray = cv2.resize(gray, (int(w * s), int(h * s)), interpolation=cv2.INTER_CUBIC)
+    yield gray
+    eq = _CLAHE.apply(gray)
+    yield eq                                                             # faded print, glare
+    blur = cv2.GaussianBlur(eq, (0, 0), 3)
+    yield cv2.addWeighted(eq, 1.8, blur, -0.8, 0)                        # soft focus / motion
+    yield cv2.adaptiveThreshold(eq, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+                                cv2.THRESH_BINARY, 51, 10)               # stains, uneven light
+
+
 def decode_tag(crop, qr):
-    """Try to read a printed code on the tag. Returns the text or None."""
-    if crop.size == 0:
+    """Try to read the QR code on the tag. Returns the text or None.
+    Tries OpenCV's reader and zbar (if installed) on each variant from _tag_variants."""
+    if crop is None or crop.size == 0:
         return None
-    h, w = crop.shape[:2]
-    if max(h, w) < 300:  # small crops decode better when upscaled
-        s = 300 / max(h, w)
-        crop = cv2.resize(crop, (int(w * s), int(h * s)), interpolation=cv2.INTER_CUBIC)
-    try:
-        text, pts, _ = qr.detectAndDecode(crop)
-        return text or None
-    except cv2.error:
-        return None
+    for img in _tag_variants(crop):
+        try:
+            text = qr.detectAndDecode(img)[0]
+        except cv2.error:
+            text = ""
+        if text:
+            return text
+        if _zbar is not None:
+            for sym in _zbar.decode(img, symbols=[_zbar.ZBarSymbol.QRCODE]):
+                try:
+                    return sym.data.decode("utf-8")
+                except UnicodeDecodeError:
+                    continue
+    return None
 
 
 def load_rcycl_codes(path):
@@ -253,6 +284,8 @@ def main():
     ap.add_argument("--cls-imgsz", type=int, default=224)
     ap.add_argument("--det-conf", type=float, default=0.40)
     ap.add_argument("--cls-conf", type=float, default=0.65, help="below this the AI read is 'unsure' -> landfill")
+    ap.add_argument("--max-box", type=float, default=0.40,
+                    help="ignore tag boxes covering more than this fraction of the frame (false tags on people/rooms); 0 = off")
     ap.add_argument("--stable", type=int, default=5, help="frames a decision must hold before sorting")
     ap.add_argument("--no-decode", action="store_true", help="skip QR decoding, always use the classifier")
     ap.add_argument("--serial", default=None, help="ESP32 port, e.g. /dev/ttyUSB0 or /dev/ttyACM0")
@@ -323,6 +356,10 @@ def main():
         dets = []
         for b, c, k in zip(r.boxes.xyxy.cpu().numpy(), r.boxes.conf.cpu().numpy(), r.boxes.cls.cpu().numpy()):
             dets.append({"box": b.tolist(), "conf": float(c), "cond": CONDITIONS[int(k)] if int(k) < 4 else str(int(k))})
+        if args.max_box > 0:  # a box over most of the frame is the room or a person, not a sticker
+            frame_area = frame.shape[0] * frame.shape[1]
+            dets = [d for d in dets
+                    if (d["box"][2] - d["box"][0]) * (d["box"][3] - d["box"][1]) <= args.max_box * frame_area]
         dets.sort(key=lambda d: d["conf"], reverse=True)
 
         # ---- read the best tag
@@ -330,7 +367,7 @@ def main():
         if dets:
             d = dets[0]
             x1, y1, x2, y2 = map(int, d["box"])
-            pad = int(0.08 * max(x2 - x1, y2 - y1))
+            pad = int(0.15 * max(x2 - x1, y2 - y1))  # keep the QR quiet zone
             crop = frame[max(0, y1 - pad):y2 + pad, max(0, x1 - pad):x2 + pad]
             payload = None if args.no_decode else decode_tag(crop, qr)
             tag_bin = bin_from_payload(payload, bins, codes) if payload else None
