@@ -1,4 +1,4 @@
-# The smart bin (app/run_bin.py) as a systemd *user* service on the Jetson: Pi Camera,
+# The smart bin (app/run_bin.py) as a systemd *user* service on the Jetson: USB webcam,
 # TensorRT engines, lid servo on pin 33, full screen on the monitor.
 # It starts when the desktop session starts (it needs the screen) and stops with it.
 #
@@ -19,7 +19,7 @@ After=graphical-session.target
 WorkingDirectory=%h/repos/BioTag/biotag-vision
 Environment=PYTHONUNBUFFERED=1
 # DISPLAY and XAUTHORITY come from the desktop session
-ExecStart=%h/repos/BioTag/biotag-vision/.venv/bin/python app/run_bin.py --det models/biotag_det.engine --cls models/biotag_cls.engine --source csi --servo --fullscreen
+ExecStart=%h/repos/BioTag/biotag-vision/.venv/bin/python app/run_bin.py --det models/biotag_det.engine --cls models/biotag_cls.engine --source usb --servo --fullscreen
 Restart=on-failure
 RestartSec=5
 
