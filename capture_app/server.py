@@ -561,6 +561,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_body(b"", "text/plain", 302, extra=[("Location", "/"), *cookie])
                 return
             self.send_body((HERE / "index.html").read_bytes(), "text/html; charset=utf-8", cache="no-store")
+        elif u.path in ("/links", "/links/"):  # the Instagram link-in-bio page
+            self.send_body((HERE / "links.html").read_bytes(), "text/html; charset=utf-8", cache="public, max-age=300")
         elif u.path == "/api/config":
             self.send_json({"admin": self.is_admin(), "public": CFG["public"], "greenpt": greenpt is not None})
         elif u.path == "/api/stats":

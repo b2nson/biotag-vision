@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>BioTag · UOP TEPC</title>
+<meta name="description" content="BioTag: smarter sorting, one item at a time. Links from the UOP Engineering Projects Club.">
+<meta name="theme-color" content="#000000">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Michroma&family=Inter:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg: #000;
+    --panel: #1a1a1a;
+    --line: #333;
+    --orange: #ff7a1f;
+    --orange-dim: #7a3a10;
+    --text: #fff;
+    --muted: #9a9a9a;
+    --wide: "Michroma", "Arial Black", sans-serif;
+    --body: "Inter", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { background: var(--bg); color: var(--text); }
+  body {
+    font-family: var(--body);
+    min-height: 100vh;
+    min-height: 100dvh;
+    display: flex;
+    justify-content: center;
+    overflow-x: hidden;
+  }
+  .page {
+    position: relative;
+    width: 100%;
+    max-width: 480px;
+    padding: 56px 24px 32px;
+    display: flex;
+    flex-direction: column;
+    min-height: 100dvh;
+  }
+
+  /* Circuit-trace accents, as on the carousel */
+  .trace {
+    position: absolute;
+    pointer-events: none;
+    stroke: var(--orange-dim);
+    stroke-width: 2;
+    fill: none;
+  }
+  .trace.top { top: 84px; left: -24px; width: 150px; height: 40px; }
+
+  .kicker {
+    font-family: var(--wide);
+    color: var(--orange);
+    font-size: 11px;
+    letter-spacing: 0.42em;
+    text-align: center;
+    text-transform: uppercase;
+  }
+  .wordmark {
+    font-family: var(--wide);
+    font-weight: 400;
+    font-size: clamp(48px, 15vw, 76px);
+    line-height: 1;
+    letter-spacing: 0.02em;
+    text-align: center;
+    margin: 64px 0 18px;
+  }
+  .tagline {
+    font-family: var(--wide);
+    font-size: 10.5px;
+    letter-spacing: 0.3em;
+    text-align: center;
+    text-transform: uppercase;
+    line-height: 1.8;
+  }
+  .sub {
+    color: var(--muted);
+    font-size: 14px;
+    text-align: center;
+    margin-top: 14px;
+  }
+
+  .links {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    margin: 48px 0 40px;
+  }
+  .link {
+    display: grid;
+    grid-template-columns: 44px 1fr 22px;
+    align-items: center;
+    gap: 12px;
+    padding: 22px 20px;
+    background: var(--panel);
+    border: 2px solid var(--line);
+    color: inherit;
+    text-decoration: none;
+    transition: border-color .15s, transform .15s;
+  }
+  .link:hover, .link:focus-visible { border-color: var(--orange); outline: none; }
+  .link:active { transform: scale(0.985); }
+  .num {
+    font-family: var(--wide);
+    color: var(--orange);
+    font-size: 18px;
+  }
+  .title {
+    font-family: var(--wide);
+    font-size: 14px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+  }
+  .desc {
+    color: var(--muted);
+    font-size: 13.5px;
+    margin-top: 6px;
+    line-height: 1.4;
+  }
+  .dot {
+    width: 22px; height: 22px;
+    border-radius: 50%;
+    border: 2px solid var(--orange);
+    justify-self: end;
+  }
+  .link:hover .dot, .link:focus-visible .dot {
+    background: var(--orange);
+    box-shadow: 0 0 0 6px rgba(255,122,31,.18);
+  }
+
+  /* Featured: the web app, filled orange like slide 5 */
+  .link.featured {
+    background: var(--orange);
+    border-color: var(--orange);
+    color: #000;
+  }
+  .link.featured .num { color: #000; }
+  .link.featured .desc { color: rgba(0,0,0,.72); }
+  .link.featured .dot { border-color: #000; background: #000; box-shadow: 0 0 0 6px rgba(0,0,0,.15); }
+  .link.featured:hover, .link.featured:focus-visible { border-color: #fff; }
+
+  footer {
+    margin-top: auto;
+    display: flex;
+    justify-content: space-between;
+    font-family: var(--wide);
+    font-size: 11px;
+    letter-spacing: 0.3em;
+    color: var(--muted);
+  }
+  footer a { color: inherit; text-decoration: none; }
+  footer a:hover { color: var(--orange); }
+</style>
+</head>
+<body>
+<main class="page">
+  <svg class="trace top" viewBox="0 0 150 40" aria-hidden="true"><path d="M0 2 H70 L100 38 H150"/></svg>
+
+  <p class="kicker">Project Log 01</p>
+  <h1 class="wordmark">BIOTAG</h1>
+  <p class="tagline">Smarter sorting,<br>one item at a time.</p>
+  <p class="sub">Tags today. Computer vision tomorrow.</p>
+
+  <ul class="links">
+    <li>
+      <a class="link featured" href="/">
+        <span class="num">01</span>
+        <span>
+          <span class="title">BioTag App</span>
+          <span class="desc" style="display:block">Photograph your trash. Label the right bin.</span>
+        </span>
+        <span class="dot" aria-hidden="true"></span>
+      </a>
+    </li>
+    <li>
+      <a class="link" href="https://discord.gg/HkhgvSfy" target="_blank" rel="noopener">
+        <span class="num">02</span>
+        <span>
+          <span class="title">Discord</span>
+          <span class="desc" style="display:block">Join the club and follow the build.</span>
+        </span>
+        <span class="dot" aria-hidden="true"></span>
+      </a>
+    </li>
+    <li>
+      <a class="link" href="https://www.linkedin.com/company/engineering-projects-club/" target="_blank" rel="noopener">
+        <span class="num">03</span>
+        <span>
+          <span class="title">LinkedIn</span>
+          <span class="desc" style="display:block">Engineering Projects Club updates.</span>
+        </span>
+        <span class="dot" aria-hidden="true"></span>
+      </a>
+    </li>
+  </ul>
+
+  <footer>
+    <span>@UOPTEPC</span>
+    <span>03 LINKS</span>
+  </footer>
+</main>
+</body>
+</html>
