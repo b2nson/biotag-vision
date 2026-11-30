@@ -14,7 +14,11 @@ models/incoming/ (scripts/send_to_jetson.py) and then runs this. Steps:
      plus detector speed on this Jetson.
   3. Keep the new engines if their score is >= the current score (or there are
      no current engines). The old ones are kept in models/previous/.
-  4. Restart the bin if it runs as the user service biotag-bin, and the
+  4. If models/incoming/biotag_item.pt came too, build models/biotag_item.engine
+     (the item classifier for items with no BioTag). There are no labeled
+     no-tag test photos on the Jetson yet, so it is swapped in without scoring;
+     the old engine is kept in models/previous/.
+  5. Restart the bin if it runs as the user service biotag-bin, and the
      phone app if it runs as the user service biotag-capture.
 
 Every run appends a line to logs/model_updates.log. Engines are not tracked
@@ -157,6 +161,27 @@ def restart_bin():
     return "; ".join(notes)
 
 
+def deploy_item():
+    """Build and install the item classifier engine if one was sent. Returns a note for the log."""
+    pt = INCOMING / "biotag_item.pt"
+    if not pt.exists():
+        return "no item classifier sent"
+    try:
+        eng = export(pt, 224)
+    except Exception as e:  # never block the sticker models
+        say(f"item classifier engine failed: {e}")
+        return f"item classifier engine failed: {e}"
+    cur = MODELS / "biotag_item.engine"
+    if cur.exists():
+        PREVIOUS.mkdir(exist_ok=True)
+        shutil.copy2(cur, PREVIOUS / cur.name)
+    shutil.move(str(eng), cur)
+    (MODELS / "deployed").mkdir(exist_ok=True)
+    shutil.copy2(pt, MODELS / "deployed" / pt.name)
+    say("item classifier updated: models/biotag_item.engine")
+    return "item classifier updated"
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--force", action="store_true", help="keep the new engines even if they score lower")
@@ -180,6 +205,7 @@ def main():
     if missing:
         raise SystemExit(f"nothing to do: models/incoming/ is missing {', '.join(missing)}")
 
+    item_note = deploy_item()
     new = {"det": export(pts["det"], 640), "cls": export(pts["cls"], 224)}
     new_s = evaluate(new["det"], new["cls"], items) if items else None
     old_s = evaluate(cur["det"], cur["cls"], items) if (items and have_cur) else None
@@ -212,6 +238,9 @@ def main():
         say(restart)
     else:
         say(f"KEPT the current engines ({why}); the new models scored lower")
+        if item_note.startswith("item classifier updated"):
+            restart = restart_bin()
+            say(restart)
         for p in new.values():
             p.unlink(missing_ok=True)
 
@@ -219,7 +248,8 @@ def main():
         shutil.rmtree(INCOMING, ignore_errors=True)
     LOG.parent.mkdir(exist_ok=True)
     entry = {"time": datetime.now().isoformat(timespec="seconds"), "switched": keep, "why": why,
-             "new": new_s, "current": old_s, "test_photos": len(items), "restart": restart}
+             "new": new_s, "current": old_s, "test_photos": len(items), "restart": restart,
+             "item": item_note}
     with LOG.open("a") as f:
         f.write(json.dumps(entry) + "\n")
     print("RESULT " + json.dumps(entry), flush=True)

@@ -6,6 +6,8 @@ Pipeline per frame:
   camera -> YOLO26 detector (find tag + condition)
          -> try to decode the tag (QR / Data Matrix)     -> "TAG" decision
          -> else small classifier reads the tag crop     -> "AI" decision
+         -> no tag at all: item classifier looks at the whole frame -> "ITEM" decision
+                                                         (or "empty": nothing to sort)
          -> else / low confidence                        -> LANDFILL ("when in doubt, throw it out")
   -> show everything on the screen
   -> send one byte to the ESP32 ('R' recycle, 'C' compost, 'T' trash/landfill) to open the lid
@@ -20,6 +22,8 @@ Run (on the Jetson, after export_trt.py):
   python app/run_bin.py ... --source csi --servo             # recycle lid servo on Jetson pin 33, no ESP32
 Test on a laptop with the .pt files and a video/image instead of a camera:
   python app/run_bin.py --det models/biotag_det.pt --cls models/biotag_cls.pt --source test.mp4
+The item classifier (models/biotag_item.*, scripts/train_items.py) is picked up
+automatically when it sits next to --cls with the same file type; --no-item turns it off.
 Keys: q / Esc quit, r reset counters, f toggle fullscreen.
 """
 import argparse
@@ -214,6 +218,43 @@ class Serial:
         return b"B" in data
 
 
+# ------------------------------------------------------------------ items with no BioTag
+def load_item_model(args):
+    """The item classifier, or None. Auto: biotag_item.<same type as --cls> next to --cls."""
+    if args.no_item:
+        return None
+    path = Path(args.item) if args.item else Path(args.cls).with_name("biotag_item" + Path(args.cls).suffix)
+    if not path.exists():
+        if args.item:
+            raise SystemExit(f"item classifier {path} not found")
+        print(f"[item] no {path.name}: items without a BioTag are not sorted (scripts/train_items.py)")
+        return None
+    model = YOLO(str(path), task="classify")
+    names = set(model.names.values())
+    if "empty" not in names and not args.trigger:
+        print(f"[item] {path.name} has no 'empty' class, so it can't tell when an item is there; "
+              "using it only with --trigger. Run scripts/capture_empty.py and retrain.")
+        return None
+    print(f"[item] {path.name}: {', '.join(sorted(names))}")
+    return model
+
+
+def item_decision(item, frame, args):
+    """Whole-frame guess for an item with no BioTag. None = nothing there (or not sure anything is)."""
+    p = item.predict(frame, imgsz=args.cls_imgsz, verbose=False)[0].probs
+    probs = {item.names[i]: float(v) for i, v in enumerate(p.data.tolist())}
+    empty = probs.pop("empty", 0.0)
+    if empty >= args.item_empty or not probs:
+        return None
+    b, conf = max(probs.items(), key=lambda kv: kv[1])
+    conf = conf / max(1e-6, 1.0 - empty)          # confidence among the bins
+    if conf >= args.item_conf:
+        return (b, "ITEM", conf, "no_tag", 0.0, "")
+    if empty < 0.2:                                # clearly something there, unclear which bin
+        return ("landfill", "UNSURE", conf, "no_tag", 0.0, "")
+    return None
+
+
 # ------------------------------------------------------------------ screen
 def draw(frame, dets, state, counts, fps, canvas_size=(1280, 720)):
     W, H = canvas_size
@@ -286,6 +327,12 @@ def main():
     ap.add_argument("--cls-conf", type=float, default=0.65, help="below this the AI read is 'unsure' -> landfill")
     ap.add_argument("--max-box", type=float, default=0.40,
                     help="ignore tag boxes covering more than this fraction of the frame (false tags on people/rooms); 0 = off")
+    ap.add_argument("--item", default=None,
+                    help="item classifier for items with no BioTag (default: biotag_item next to --cls, if it exists)")
+    ap.add_argument("--no-item", action="store_true", help="never use the item classifier")
+    ap.add_argument("--item-conf", type=float, default=0.70, help="item classifier confidence needed to sort")
+    ap.add_argument("--item-empty", type=float, default=0.50,
+                    help="item classifier: 'empty' at or above this = nothing there")
     ap.add_argument("--stable", type=int, default=5, help="frames a decision must hold before sorting")
     ap.add_argument("--no-decode", action="store_true", help="skip QR decoding, always use the classifier")
     ap.add_argument("--serial", default=None, help="ESP32 port, e.g. /dev/ttyUSB0 or /dev/ttyACM0")
@@ -305,6 +352,7 @@ def main():
     det = YOLO(args.det, task="detect")
     cls = YOLO(args.cls, task="classify")
     codes = load_rcycl_codes(args.codes)
+    item = load_item_model(args)
     qr = cv2.QRCodeDetector()
     ser = Serial(args.serial, args.baud)
     lid = make_servo(args) if args.servo else None
@@ -382,6 +430,8 @@ def main():
                 else:
                     d.update(bin="landfill", src="UNSURE", bin_conf=conf, payload="")
             decision = (d["bin"], d["src"], d["bin_conf"], d["cond"], d["conf"], d.get("payload", ""))
+        elif item is not None:
+            decision = item_decision(item, frame, args)
 
         # ---- decide when to actually sort
         now = time.time()
@@ -423,6 +473,7 @@ def main():
             state["banner_bin"] = b
             state["banner_sub"] = {"TAG": "Read from BioTag", "AI": "Read by AI (tag unreadable)",
                                    "UNSURE": "Unsure: when in doubt, landfill",
+                                   "ITEM": "No tag: AI looked at the item",
                                    "NO_TAG": "No tag found"}.get(src, src)
             banner_until = now + 2.0
             print(f"[sorted] {b:<9} via {src:<6} conf={conf:.2f} tag={cond}")
@@ -432,8 +483,11 @@ def main():
 
         if decision:
             b, src, conf, cond, dconf, payload = decision
-            state["info"] = [f"Tag found: {dconf:.0%}", f"Condition: {cond}", f"Read by: {src}",
-                             f"Bin guess: {b} ({conf:.0%})"] + ([f"Code: {payload[:24]}"] if payload else [])
+            if cond == "no_tag":
+                state["info"] = ["No BioTag in view", "Read by: item AI", f"Bin guess: {b} ({conf:.0%})"]
+            else:
+                state["info"] = [f"Tag found: {dconf:.0%}", f"Condition: {cond}", f"Read by: {src}",
+                                 f"Bin guess: {b} ({conf:.0%})"] + ([f"Code: {payload[:24]}"] if payload else [])
         else:
             state["info"] = ["No BioTag in view"]
 

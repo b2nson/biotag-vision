@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Make fresh synthetic data, add the real photos, then train detector and classifier, finishing by 6 AM."""
+"""Make fresh synthetic data, add the real photos, then train detector, sticker classifier and item
+classifier (items with no BioTag), finishing by 6 AM."""
 import ctypes
 import datetime as dt
 import os
@@ -77,15 +78,20 @@ if run_soft("scripts/pull_photos_jetson.py"):
     say("JETSON: could not pull the phone app's photos; training on the photos already here")
 run("scripts/prepare_real.py")  # real phone photos -> train/val + classifier crops
 
-# leave about 50 min for the classifier and 10 min of slack for final checks
-det_hours = hours_until(end) - 1.0
+# leave about 50 min for the sticker classifier, 30 for the item classifier and 10 of slack
+det_hours = hours_until(end) - 1.5
 if det_hours < 0.25:
     say("FAILED: not enough time left before 6 AM")
     sys.exit(1)
 run("scripts/train_detector.py", "--device", "0", "--hours", f"{det_hours:.2f}", "--patience", "0")
-cls_hours = max(0.1, min(0.75, hours_until(end) - 0.15))
+cls_hours = max(0.1, min(0.75, hours_until(end) - 0.65))
 run("scripts/train_classifier.py", "--device", "0", "--hours", f"{cls_hours:.2f}", "--patience", "0")
 say("DONE: models/biotag_det.pt and models/biotag_cls.pt are ready")
+# Item classifier (no BioTag): needs data/no_tag_public/ and/or the phone app's "No tag" photos.
+# A failure here keeps the night's sticker models.
+item_hours = max(0.1, min(0.5, hours_until(end) - 0.15))
+if run_soft("scripts/train_items.py", "--device", "0", "--hours", f"{item_hours:.2f}", "--patience", "0"):
+    say("ITEM: item classifier training failed; the sticker models above are fine")
 
 # Hand the new models to the Jetson: it builds TensorRT engines, tests them on the
 # real test photos and only switches the bin over if they're at least as good.

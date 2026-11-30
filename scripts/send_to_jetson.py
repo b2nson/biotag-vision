@@ -19,6 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 FILES = ["models/biotag_det.pt", "models/biotag_cls.pt", "models/bins.txt"]
+OPTIONAL = ["models/biotag_item.pt"]  # item classifier, sent when it has been trained
 
 
 def ssh_bin(name):
@@ -52,7 +53,7 @@ def main():
     repo = args.repo
     subprocess.run([ssh, *opts, target, f"mkdir -p {repo}/models/incoming"], check=True)
     print("copying models ...", flush=True)
-    subprocess.run([scp, *opts, "-q", *[str(ROOT / f) for f in FILES], f"{target}:{repo}/models/incoming/"], check=True)
+    subprocess.run([scp, *opts, "-q", *[str(ROOT / f) for f in FILES + OPTIONAL if (ROOT / f).exists()], f"{target}:{repo}/models/incoming/"], check=True)
 
     # Update the Jetson's code (and real test photos) if it can fast-forward; never touch its local edits.
     remote = (f"cd {repo} && (git pull --ff-only --autostash -q 2>&1 | tail -2 || true) && "

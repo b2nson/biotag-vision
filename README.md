@@ -78,7 +78,7 @@ The phone shows the live camera. Point it at a BioTag and tap **Detect**: the PC
 - **No sticker found, the classifier is unsure, or you tapped Wrong:** the photo is saved straight away to `data/real/images/test/`. Pick the right bin and sticker condition, and drag a box around the sticker if the detector didn't find one. The label file is written with your answers.
 - **No box:** the photo moves to `data/real/needs_box/` so the test set only holds labeled photos.
 
-- **Item with no BioTag at all:** pick the bin and **No tag**. The whole photo goes to `data/real/no_tag/<bin>/`, no box needed. That's the folder layout an item classifier (like the MobileNetV3 model) trains on; the sticker models never use these photos.
+- **Item with no BioTag at all:** pick the bin and **No tag**. The whole photo goes to `data/real/no_tag/<bin>/`, no box needed. The item classifier (below) trains on these; the sticker models never use them.
 
 The counters show detections since the server started, labeled photos per bin, and no-tag photos per bin. Every photo is logged in `data/real/photos.csv` with its bin, condition, item, what the model predicted, and `source` (`confirmed` for a Correct tap).
 
@@ -121,13 +121,28 @@ python scripts/prepare_real.py    # train_overnight.py runs this for you
 
 This moves about 65% of the labeled test photos to `train/` and 15% to `val/`. The other 20% stay in `test/` and are never trained on. The choice comes from each file name, so running it again never moves a photo twice. It also crops every real sticker into the classifier's data (`data/cls/<split>/<bin>/real_*.jpg`, 10 copies each), so the bin classifier learns from real stickers, not only synthetic ones. After training, `train_detector.py` and `train_classifier.py` each print a separate score for the real test photos.
 
+## Items with no BioTag (item classifier)
+
+A third model, `models/biotag_item.pt`, looks at the whole camera frame and says which bin the item belongs in, or `empty` when nothing is there. `run_bin.py` uses it only when the detector finds no BioTag, so the order is: QR code, then sticker classifier, then item classifier, then landfill if unsure. It loads automatically when it sits next to `--cls` with the same file type (`biotag_item.pt` beside `biotag_cls.pt`, or `.engine` beside `.engine`). `--no-item` turns it off.
+
+It trains on:
+- `data/no_tag_public/<bin>/`: public datasets sorted by `scripts/sort_public_datasets.py`. This folder is gitignored, so run that script on the training PC too.
+- `data/real/no_tag/<bin>/`: phone app photos marked **No tag**. Each counts 5 times, because they come from your own cameras.
+- `data/real/empty/`: the empty scan area, for the `empty` class. Capture it on the bin's own camera, mounted in place: `python scripts/capture_empty.py --source csi`. Vary what it sees while it runs (hands, people walking past, lights on and off).
+
+```bash
+python scripts/train_items.py --device 0     # train_overnight.py runs this after the sticker models
+```
+
+Classes are balanced (capped at 900 training photos each, small classes repeated), and the script prints a table of right and wrong answers per class. Without `empty` frames, `run_bin.py` only uses the item classifier with `--trigger`, because it can't tell when an item is there. The public photos show items on plain backgrounds, so expect lower accuracy on the live camera until you add your own No tag photos.
+
 ## Getting new models onto the Jetson
 
 At the end of every overnight run, `train_overnight.py` calls `scripts/send_to_jetson.py`, which copies the new `.pt` files to the Jetson over Tailscale (`biotag@biotag`, repo `~/repos/BioTag/biotag-vision`). It then runs `scripts/update_models_jetson.py` there:
 
 1. Builds FP16 TensorRT engines from the new models (10–20 min).
 2. Scores the new engines and the current ones on the real test photos: share of stickers found, share read as the right bin, and speed.
-3. Switches to the new engines (`models/biotag_det.engine`, `models/biotag_cls.engine`) only if they score at least as well. The old ones are kept in `models/previous/`.
+3. Switches to the new engines (`models/biotag_det.engine`, `models/biotag_cls.engine`) only if they score at least as well. The old ones are kept in `models/previous/`. If an item classifier was sent, `models/biotag_item.engine` is built and swapped in without scoring, because there are no labeled no-tag test photos on the Jetson yet.
 4. Restarts the bin (user service `biotag-bin`) and the phone app (`biotag-capture`), if they're running.
 
 Each result is a line in `logs/model_updates.log` on the Jetson. If the Jetson is off or the hand-off fails, the models stay on the PC, and you can run `python scripts/send_to_jetson.py` later.
