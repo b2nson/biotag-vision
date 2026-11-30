@@ -311,7 +311,11 @@ def main():
     while True:
         frame = cap.copy() if still else cap.read()[1]
         if frame is None:
-            break
+            if isinstance(args.source, str) and Path(args.source).is_file():
+                break  # end of a test video
+            # A live camera that stops sending frames is a failure, not a clean exit, so the
+            # biotag-bin service (Restart=on-failure) starts the bin again.
+            raise SystemExit(f"camera {args.source} stopped sending frames after {n} frames")
         n += 1
 
         # ---- detect
