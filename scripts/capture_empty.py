@@ -10,7 +10,7 @@ the empty background, hands, arms, people walking past, lights on and off.
 Vary it while this runs.
 
   python scripts/capture_empty.py                       # USB camera 0, 300 frames
-  python scripts/capture_empty.py --source csi --count 400
+  python scripts/capture_empty.py --source usb --count 400
   python scripts/capture_empty.py --every 0.3 --no-display
 
 Saves data/real/empty/empty_<camera>_<time>.jpg (640 px wide, tracked by git so the
@@ -31,7 +31,7 @@ from run_bin import CSI_HELP, is_csi, open_source  # noqa: E402
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--source", default="0", help="USB camera index, csi / csi:<sensor-id>, or a video file")
+    ap.add_argument("--source", default="0", help="usb (first USB webcam), USB camera index, csi / csi:<sensor-id>, or a video file")
     ap.add_argument("--flip", type=int, default=0, help="CSI only: 2 rotates 180 degrees")
     ap.add_argument("--count", type=int, default=300, help="frames to save")
     ap.add_argument("--every", type=float, default=0.5, help="seconds between saved frames")

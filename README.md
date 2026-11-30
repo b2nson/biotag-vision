@@ -52,10 +52,10 @@ JetPack's OpenCV is built against NumPy 1.x. If NumPy 2 is in the venv, `import 
 Run the trained models on the camera:
 
 ```bash
-.venv/bin/python app/run_bin.py --det models/biotag_det.pt --cls models/biotag_cls.pt --source csi --fullscreen
+.venv/bin/python app/run_bin.py --det models/biotag_det.pt --cls models/biotag_cls.pt --source usb --fullscreen
 ```
 
-- `--flip 2` if the camera is mounted upside down. `--source csi:1` for the second camera connector.
+- `--source usb` uses the first USB webcam (the default bin service does this); `--source csi` for a Pi Camera, where `--flip 2` turns it if the camera is mounted upside down. `--source csi:1` for the second camera connector.
 - Default is 1280x720 at 60 fps, a native IMX219 mode. With the `.pt` models it runs at about 20-30 FPS.
 - `--no-display --max-frames 150` is a quick check over SSH.
 
@@ -128,7 +128,7 @@ A third model, `models/biotag_item.pt`, looks at the whole camera frame and says
 It trains on:
 - `data/no_tag_public/<bin>/`: public datasets sorted by `scripts/sort_public_datasets.py`. This folder is gitignored, so run that script on the training PC too.
 - `data/real/no_tag/<bin>/`: phone app photos marked **No tag**. Each counts 5 times, because they come from your own cameras.
-- `data/real/empty/`: the empty scan area, for the `empty` class. Capture it on the bin's own camera, mounted in place: `python scripts/capture_empty.py --source csi`. Vary what it sees while it runs (hands, people walking past, lights on and off).
+- `data/real/empty/`: the empty scan area, for the `empty` class. Capture it on the bin's own camera, mounted in place: `python scripts/capture_empty.py --source usb`. Vary what it sees while it runs (hands, people walking past, lights on and off).
 
 ```bash
 python scripts/train_items.py --device 0     # train_overnight.py runs this after the sticker models

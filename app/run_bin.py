@@ -17,6 +17,7 @@ Run (on the Jetson, after export_trt.py):
   python app/run_bin.py --det models/biotag_det.engine --cls models/biotag_cls.engine --fullscreen
   python app/run_bin.py ... --serial /dev/ttyUSB0            # drive the ESP32
   python app/run_bin.py ... --serial /dev/ttyUSB0 --trigger  # only decide when the ESP32 says the beam broke
+  python app/run_bin.py ... --source usb                     # first USB webcam, whatever /dev/videoN it got
   python app/run_bin.py ... --source csi                     # Pi Camera v2 (IMX219) on CAM0; csi:1 for CAM1
   python app/run_bin.py ... --source csi --flip 2            # camera mounted upside down
   python app/run_bin.py ... --source csi --servo             # recycle lid servo on Jetson pin 33, no ESP32
@@ -97,12 +98,26 @@ def is_csi(src):
     return src.lower() == "csi" or src.lower().startswith("csi:")
 
 
+def find_usb_camera():
+    """First USB webcam's /dev/videoN. Its index moves (a CSI camera takes /dev/video0),
+    so look it up by its USB id instead of guessing a number."""
+    ids = sorted(Path("/dev/v4l/by-id").glob("usb-*-video-index0"))
+    return str(ids[0].resolve()) if ids else None
+
+
 def open_source(src, width, height, fps, flip=0):
     if is_csi(src):
         sensor_id = int(src.split(":", 1)[1]) if ":" in src else 0
         return cv2.VideoCapture(csi_pipeline(sensor_id, width, height, fps, flip), cv2.CAP_GSTREAMER), False
-    if src.isdigit():
-        cap = cv2.VideoCapture(int(src), cv2.CAP_V4L2)
+    if src.lower() == "usb":
+        dev = find_usb_camera()
+        if dev is None:
+            raise SystemExit("no USB webcam found (/dev/v4l/by-id/ has no usb-*-video-index0). "
+                             "Check the cable, then `v4l2-ctl --list-devices`.")
+        print(f"USB webcam: {dev}")
+        src = dev
+    if src.isdigit() or src.startswith("/dev/video"):
+        cap = cv2.VideoCapture(int(src) if src.isdigit() else src, cv2.CAP_V4L2)
         cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))  # Arducam USB: MJPG for full fps
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
@@ -316,7 +331,8 @@ def main():
     ap.add_argument("--bins", default="models/bins.txt")
     ap.add_argument("--codes", default=str(RCYCL_CODES), help="Rcycl product code table (JSON)")
     ap.add_argument("--source", default="0",
-                    help="USB camera index, csi / csi:<sensor-id> for a Pi Camera, video file, or image")
+                    help="usb (first USB webcam), USB camera index or /dev/videoN, "
+                         "csi / csi:<sensor-id> for a Pi Camera, video file, or image")
     ap.add_argument("--width", type=int, default=None, help="default 1280 (USB 1280x800, CSI 1280x720)")
     ap.add_argument("--height", type=int, default=None, help="default 800 for USB, 720 for CSI")
     ap.add_argument("--fps", type=int, default=None, help="default 60")
