@@ -8,6 +8,7 @@ pyyaml
 qrcode[pil]          # tools/generate_tags.py
 pytest               # tests
 pyzbar               # second QR decoder, much better on stained tags. Needs: sudo apt install libzbar0
+tensorflow
 
 # Optional:
 # ultralytics        # vision fallback; on Jetson follow docs/setup_jetson.md for torch
