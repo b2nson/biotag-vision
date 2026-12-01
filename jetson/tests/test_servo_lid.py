@@ -63,16 +63,22 @@ def wait_event(lid, timeout=3.0):
     return []
 
 
+# Defaults: 90 -> 140 -> 90, reversed (0 deg = 2400 us), so opening lowers the pulse.
+REST = duty_for(90, 2400, 500)
+TOP = duty_for(140, 2400, 500)
+
+
 def test_recycle_runs_full_cycle():
     gpio = FakeGpio()
     lid = ServoLid(servo_cfg(), gpio).start()
     try:
-        rest, top = duty_for(75, 500, 2400), duty_for(165, 500, 2400)
+        rest, top = REST, TOP
         assert gpio.setup_calls == [33] and gpio.pwm.duties == [rest]
         assert lid.open_lid("R")
         assert wait_event(lid) == [["EVT", "CLOSED", "R", "CYCLE"]]
         d = gpio.pwm.duties
-        assert max(d) == top and d[-1] == rest
+        assert min(d) == top and d[-1] == rest
+        assert max(d) == rest                         # never past rest toward the 2400 us end
         assert d.index(top) > 0                       # went up first, then came back
     finally:
         lid.stop()
@@ -86,7 +92,7 @@ def test_other_bins_do_not_move_servo():
         for b in ("C", "L"):
             assert lid.open_lid(b)
             assert lid.poll_events() == [["EVT", "CLOSED", b, "NOLID"]]
-        assert gpio.pwm.duties == [duty_for(75, 500, 2400)]
+        assert gpio.pwm.duties == [REST]
     finally:
         lid.stop()
 
@@ -99,7 +105,7 @@ def test_busy_while_cycling_and_close_returns_to_rest():
         time.sleep(0.1)
         assert not lid.open_lid("R")                  # one cycle at a time
         lid.close_lid()
-        assert gpio.pwm.duties[-1] == duty_for(75, 500, 2400)
+        assert gpio.pwm.duties[-1] == REST
     finally:
         lid.stop()
 
@@ -118,6 +124,18 @@ def test_app_recycle_tag_cycles_the_lid(tmp_path):
         assert app.decision.bin == "R"
         cam.set_images([empty_frame()])
         assert step_until(app, lambda: app.state == "IDLE")
-        assert max(gpio.pwm.duties) == duty_for(165, 500, 2400)
+        assert min(gpio.pwm.duties) == TOP
+    finally:
+        lid.stop()
+
+
+def test_reverse_off_turns_the_other_way():
+    gpio = FakeGpio()
+    lid = ServoLid(servo_cfg(reverse=False), gpio).start()
+    try:
+        assert gpio.pwm.duties == [duty_for(90, 500, 2400)]
+        assert lid.open_lid("R")
+        assert wait_event(lid)
+        assert max(gpio.pwm.duties) == duty_for(140, 500, 2400)
     finally:
         lid.stop()

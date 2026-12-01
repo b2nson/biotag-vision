@@ -33,12 +33,13 @@ DEFAULTS = {
     "servo": {                    # used when link.type is "servo"
         "pin": 33,                # BOARD pin with PWM enabled (15, 32 or 33)
         "bins": ["R"],            # bins that have a lid on this servo
-        "rest_deg": 75,
-        "turn_deg": 90,
-        "hold_s": 1.0,            # time the lid stays open
+        "rest_deg": 90,
+        "turn_deg": 50,           # cycle is 90 -> 140 -> 90, same as tools/servo_direct.py
+        "hold_s": 2.0,            # time the lid stays open
         "step_ms": 12,            # ms per degree (0 = jump)
         "min_us": 500,            # pulse width at 0 degrees
         "max_us": 2400,           # pulse width at 180 degrees
+        "reverse": True,          # swap min_us/max_us so angles turn the other way
     },
     "tag": {
         "prefix": "BT1",

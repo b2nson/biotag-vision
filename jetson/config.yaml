@@ -29,10 +29,11 @@ link:
 servo:                 # used when link.type is servo
   pin: 33              # BOARD pin with PWM enabled (see tools/servo_direct.py)
   bins: [R]            # only recycle has a lid: R -> cycle, C/L -> no motion
-  rest_deg: 75
-  turn_deg: 90         # cycle is 75 -> 165 -> 75
-  hold_s: 1.0
+  rest_deg: 90
+  turn_deg: 50         # cycle is 90 -> 140 -> 90 (1450 -> 922 -> 1450 us when reversed)
+  hold_s: 2.0
   step_ms: 12
+  reverse: true        # same direction as tools/servo_direct.py's default
 
 classifier:
   enabled: true

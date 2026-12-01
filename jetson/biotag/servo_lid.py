@@ -39,6 +39,8 @@ class ServoLid:
         self.hold_s = float(cfg["hold_s"])
         self.step_s = float(cfg["step_ms"]) / 1000.0
         self.min_us, self.max_us = int(cfg["min_us"]), int(cfg["max_us"])
+        if cfg.get("reverse", False):           # same as servo_direct.py --reverse
+            self.min_us, self.max_us = self.max_us, self.min_us
         self._gpio = gpio
         self._pwm = None
         self._angle = self.rest

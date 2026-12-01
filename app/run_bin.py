@@ -57,7 +57,7 @@ BIN_TO_LETTER = {v: k for k, v in LETTER_TO_BIN.items()}
 
 
 def make_servo(args):
-    """Lid servo on a Jetson PWM pin, reusing the Jetson app's ServoLid (75 -> 165 -> 75 by default)."""
+    """Lid servo on a Jetson PWM pin, reusing the Jetson app's ServoLid (90 -> 140 -> 90, reversed, by default)."""
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "jetson"))
     from biotag.config import DEFAULTS
     from biotag.servo_lid import ServoLid
@@ -354,7 +354,7 @@ def main():
     ap.add_argument("--serial", default=None, help="ESP32 port, e.g. /dev/ttyUSB0 or /dev/ttyACM0")
     ap.add_argument("--baud", type=int, default=115200)
     ap.add_argument("--servo", action="store_true",
-                    help="cycle a lid servo on a Jetson PWM pin (75 -> 165 -> 75) when an item is sorted")
+                    help="cycle a lid servo on a Jetson PWM pin (90 -> 140 -> 90) when an item is sorted")
     ap.add_argument("--servo-pin", type=int, default=33, help="BOARD pin with PWM enabled (15, 32 or 33)")
     ap.add_argument("--servo-bins", default="recycle", help="bins that cycle the servo, comma separated")
     ap.add_argument("--trigger", action="store_true", help="decide only after the ESP32 sends 'B' (beam broken)")
