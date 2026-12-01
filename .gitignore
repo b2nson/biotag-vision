@@ -10,6 +10,7 @@ data/*
 !data/real/
 logs/
 .venv/
+.venv-tf/
 .pytest_cache/
 .pio/
 tags/

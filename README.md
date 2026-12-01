@@ -61,6 +61,18 @@ Run the trained models on the camera:
 - Default is 1280x720 at 60 fps, a native IMX219 mode. With the `.pt` models it runs at about 20-30 FPS.
 - `--no-display --max-frames 150` is a quick check over SSH.
 
+### MobileNetV3 webcam demo
+
+`models/mobilenetv3_webcam.py` runs the Keras waste classifier on the first USB webcam (`--camera 1` or `--camera /dev/video1` to pick one). It needs TensorFlow, which gets its own venv: the newest TensorFlow (2.22) needs NumPy 2, which breaks JetPack's OpenCV, and TensorFlow 2.17 needs an older `protobuf` and `ml_dtypes` than onnx in `.venv`, which breaks the engine build.
+
+```bash
+python3 -m venv --system-site-packages .venv-tf      # JetPack OpenCV and NumPy 1.26 again
+.venv-tf/bin/pip install "tensorflow==2.17.*" "numpy<2"
+.venv-tf/bin/python models/mobilenetv3_webcam.py      # q in the window quits
+```
+
+Installing TensorFlow into `.venv` gives TensorFlow 2.22, and the script crashes on start with "compiled against NumPy C-API version 0x12" and a segmentation fault.
+
 To run it all the time, it's the user service `biotag-bin` ([jetson/biotag-bin.service](jetson/biotag-bin.service)), with the TensorRT engines and the lid servo. It starts with the desktop session, so the Jetson logs in to the desktop automatically (GDM autologin) and has screen lock, blanking and sleep turned off. Install steps are at the top of the service file.
 
 ```bash
