@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Drive one servo straight from the Jetson's PWM pin, no ESP32.
 
-Turns the servo from its start angle to start+90 degrees, holds, then turns it back.
+Turns the servo from its start angle to start+50 degrees, holds, then turns it back.
 
-    sudo python3 tools/servo_direct.py                 # pin 33, 75 -> 165 -> 75
+    sudo python3 tools/servo_direct.py                 # pin 33, 90 -> 140 -> 90 (reversed)
     sudo python3 tools/servo_direct.py --pin 15 --hold 2
     sudo python3 tools/servo_direct.py --cycles 5
+    sudo python3 tools/servo_direct.py --no-reverse    # turn the other way (reversed is the default)
 
 Setup once (Jetson Orin Nano, JetPack 5/6):
   1. pip install Jetson.GPIO   (preinstalled on most JetPack images)
@@ -51,14 +52,18 @@ def sweep(pwm, start: float, end: float, args) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--pin", type=int, default=33, help="BOARD pin number with PWM enabled (15, 32 or 33)")
-    ap.add_argument("--start", type=float, default=75, help="rest angle, degrees")
-    ap.add_argument("--turn", type=float, default=90, help="how far to turn, degrees")
-    ap.add_argument("--hold", type=float, default=1.0, help="seconds to stay turned")
+    ap.add_argument("--start", type=float, default=90, help="rest angle, degrees")
+    ap.add_argument("--turn", type=float, default=50, help="how far to turn, degrees")
+    ap.add_argument("--hold", type=float, default=2.0, help="seconds to stay turned")
     ap.add_argument("--cycles", type=int, default=1)
     ap.add_argument("--step-ms", type=float, default=12, help="ms per degree (0 = jump)")
     ap.add_argument("--min-us", type=int, default=500, help="pulse width at 0 degrees")
     ap.add_argument("--max-us", type=int, default=2400, help="pulse width at 180 degrees")
+    ap.add_argument("--reverse", action=argparse.BooleanOptionalAction, default=True,
+                    help="flip direction: 0 degrees is the --max-us end (default on; --no-reverse for the old direction)")
     args = ap.parse_args()
+    if args.reverse:
+        args.min_us, args.max_us = args.max_us, args.min_us
 
     try:
         import Jetson.GPIO as GPIO
