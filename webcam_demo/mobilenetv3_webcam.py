@@ -27,12 +27,29 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", type=Path, default=DEFAULT_MODEL, help="Trained .keras model path")
     parser.add_argument("--labels", type=Path, default=DEFAULT_LABELS, help="Class-index JSON path")
-    parser.add_argument("--camera", type=int, default=0, help="Webcam device index")
+    parser.add_argument("--camera", default="usb",
+                        help="usb (first USB webcam, the default), a device index like 1, or a path like /dev/video1")
     parser.add_argument("--crop-size", type=int, default=300, help="Center crop size in camera pixels")
     args = parser.parse_args()
     if args.crop_size < 1:
         parser.error("crop-size must be positive")
     return args
+
+
+def find_usb_camera() -> str | None:
+    """First USB webcam's /dev/videoN on Linux. /dev/video0 can be the Jetson's CSI
+    camera port, which reads as solid green through OpenCV, so look the webcam up
+    by its USB id instead of guessing a number."""
+    ids = sorted(Path("/dev/v4l/by-id").glob("usb-*-video-index0"))
+    return str(ids[0].resolve()) if ids else None
+
+
+def camera_source(camera: str) -> int | str:
+    """--camera value to a VideoCapture source: "usb" (first USB webcam, else 0),
+    an index like "1", or a device path like /dev/video1."""
+    if camera == "usb":
+        return find_usb_camera() or 0
+    return int(camera) if camera.isdigit() else camera
 
 
 def load_labels(path: Path, num_classes: int) -> list[str]:
@@ -71,9 +88,11 @@ def main() -> None:
     print(f"Loaded {args.model} (input {image_size[1]}x{image_size[0]})")
     print("Press q in the preview window to quit.")
 
-    cap = cv2.VideoCapture(args.camera)
+    source = camera_source(args.camera)
+    print(f"Camera: {source}")
+    cap = cv2.VideoCapture(source)
     if not cap.isOpened():
-        raise RuntimeError(f"Could not open webcam {args.camera}")
+        raise RuntimeError(f"Could not open webcam {source}")
 
     history: deque[np.ndarray] = deque(maxlen=8)
     previous_time = time.perf_counter()

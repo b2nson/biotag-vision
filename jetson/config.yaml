@@ -16,7 +16,7 @@ camera:
     url: "http://192.168.4.1"   # AP mode default; in station mode use the printed IP
     stream_port: 81
   usb:
-    device: 0
+    device: auto        # auto = first USB webcam by its USB id; or an index / /dev/videoN path
   mock:
     path: samples
 

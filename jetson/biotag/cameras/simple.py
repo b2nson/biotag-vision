@@ -12,14 +12,23 @@ from ..types import Frame
 from .base import Camera, CameraError
 
 
+def find_usb_camera() -> Optional[str]:
+    """First USB webcam's /dev/videoN. /dev/video0 can be the CSI camera port, which
+    reads as solid green through OpenCV, so look the webcam up by its USB id."""
+    ids = sorted(Path("/dev/v4l/by-id").glob("usb-*-video-index0"))
+    return str(ids[0].resolve()) if ids else None
+
+
 class UsbCamera(Camera):
     name = "usb"
 
-    def __init__(self, width=1280, height=720, fps=30, device=0):
+    def __init__(self, width=1280, height=720, fps=30, device="auto"):
         self.width, self.height, self.fps, self.device = width, height, fps, device
         self._cap: Optional[cv2.VideoCapture] = None
 
     def open(self) -> None:
+        if self.device == "auto":
+            self.device = find_usb_camera() or 0
         self._cap = cv2.VideoCapture(self.device)
         self._cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
         self._cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
