@@ -92,7 +92,7 @@ The phone shows the live camera. Point it at a BioTag and tap **Detect**: the PC
 - **No sticker found, the classifier is unsure, or you tapped Wrong:** the photo is saved straight away to `data/real/images/test/`. Pick the right bin and sticker condition, and drag a box around the sticker if the detector didn't find one. The label file is written with your answers.
 - **No box:** the photo moves to `data/real/needs_box/` so the test set only holds labeled photos.
 
-- **Item with no BioTag at all:** pick the bin and **No tag**. The whole photo goes to `data/real/no_tag/<bin>/`, no box needed. The item classifier (below) trains on these; the sticker models never use them.
+- **Item with no BioTag at all:** pick the bin and **No tag**. The whole photo goes to `data/real/no_tag/<bin>/`. The item classifier (below) trains on these; the sticker models never use them. You can also drag a box around each item (optional, up to 20). Boxes are saved to `data/real/item_boxes/<photo>.txt` as `0 x y w h` lines, to train our own item detector later. To box older photos, open them from History.
 
 The counters show detections since the server started, labeled photos per bin, and no-tag photos per bin. Every photo is logged in `data/real/photos.csv` with its bin, condition, item, what the model predicted, and `source` (`confirmed` for a Correct tap).
 
@@ -109,7 +109,7 @@ tailscale funnel 8000                             # prints a public https://….
 
 Funnel has to be turned on once in the Tailscale admin console. In public mode:
 
-- **Visitors can only scan.** A BioTag answer is shown and nothing is saved. For an item with no BioTag, GreenPT names the item and bin, and the photo is saved to `data/real/no_tag/<bin>/` with `source` set to `greenpt`. An unreadable sticker is saved to the test set for you to label.
+- **Visitors can only scan.** A BioTag answer is shown and nothing is saved. For an item with no BioTag, GreenPT names the item and bin, and the photo is saved to `data/real/no_tag/<bin>/` with `source` set to `greenpt`. An unreadable sticker is saved to the test set for you to label. After a photo is saved, the visitor can box the item in it, once, for 15 minutes. Those rows have `box_found` set to `visitor` until you save the label yourself, so check them before training.
 - **Rate limits per visitor:** 10 scans a minute, 150 a day, 40 GreenPT lookups a day and 60 saved photos a day. There's also a cap of 400 GreenPT lookups a day for everyone combined, to control cost. Limits reset when the server restarts.
 - **Storage cap:** visitors' photos stop being saved once `data/real` reaches `--max-storage-gb` (default 5). Scanning still works.
 - **You are the admin:** the server prints an admin link (`/?admin=…`, key in `capture_app/.admin_key`). Open it once on each of your devices to get the full app: labeling, deleting, browsing photos, and no limits. Delete `.admin_key` to make a new one.
@@ -138,6 +138,14 @@ This moves about 65% of the labeled test photos to `train/` and 15% to `val/`. T
 ## Items with no BioTag (item classifier)
 
 A third model, `models/biotag_item.pt`, looks at the whole camera frame and says which bin the item belongs in, or `empty` when nothing is there. `run_bin.py` uses it only when the detector finds no BioTag, so the order is: QR code, then sticker classifier, then item classifier, then landfill if unsure. It loads automatically when it sits next to `--cls` with the same file type (`biotag_item.pt` beside `biotag_cls.pt`, or `.engine` beside `.engine`). `--no-item` turns it off.
+
+### Boxes around items
+
+```bash
+python app/run_bin.py ... --item-boxes yolo26s.pt
+```
+
+This runs a second detector that draws a box and a bin on each item. It only boxes the stock model's trash-like classes (bottle, cup, bowl, banana...), so it misses things like chip bags and wrappers; those still get the whole-frame answer. A lone item is judged by the whole frame, the same as without boxes. Several items are each judged by a wide crop, and a BioTag inside a box decides that item's bin. If the items in view go in different bins, nothing is sorted until they're shown one at a time.
 
 It trains on:
 - `data/no_tag_public/<bin>/`: public datasets sorted by `scripts/sort_public_datasets.py`. This folder is gitignored, so run that script on the training PC too.

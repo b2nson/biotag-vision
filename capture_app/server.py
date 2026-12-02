@@ -18,6 +18,11 @@ saved to data/real/no_tag/<bin>/ with no box. That is the folder layout an
 item classifier (like the MobileNetV3 model) trains on; the YOLO sticker models
 never see these photos.
 
+On a No tag photo you can drag a box around each item. The boxes go to
+data/real/item_boxes/<photo>.txt ("0 x y w h" per item, class 0 = item), to train
+an item detector. In public mode a visitor can box the item in the photo they
+just sent; those rows have box_found "visitor" until you save the label yourself.
+
 Every saved photo gets a row in data/real/photos.csv (bin, condition, item,
 what the model predicted, and whether it came from a Correct tap). Photos you
 skip the box for go to data/real/needs_box/ so the test set only holds labeled
@@ -56,6 +61,7 @@ import base64
 import csv
 import hmac
 import json
+import math
 import os
 import re
 import secrets
@@ -86,6 +92,7 @@ BINS = ["recycle", "compost", "landfill"]
 CONDITIONS = ["biotag_clean", "biotag_occluded", "biotag_stained", "biotag_damaged"]  # same order as train_detector.py
 NO_TAG = "no_tag"   # condition and split for items with no sticker at all
 SPLITS = ["test", "needs_box", NO_TAG]
+MAX_ITEM_BOXES = 20
 NAME_RE = re.compile(r"[a-z0-9_-]+\.jpg")
 MAX_UPLOAD = 25 * 1024 * 1024
 
@@ -102,6 +109,7 @@ LIMITS = {
     "save_day": (60, 86400),         # photos saved per visitor per day
     "auto_min": (75, 60),            # automatic live-camera scans per visitor per minute (about 1 a second)
     "auto_day": (6000, 86400),       # automatic scans per visitor per day
+    "box_min": (10, 60),             # item boxes sent per visitor per minute
 }
 
 pipe = None     # Pipeline, set in main()
@@ -155,7 +163,8 @@ def limit(ip, *names):
                                "greenpt_all_day": "The AI lookup is busy today.",
                                "save_day": "Daily photo limit reached.",
                                "auto_min": "Auto-detect paused for a moment.",
-                               "auto_day": "Auto-detect is off for today."}[n], wait)
+                               "auto_day": "Auto-detect is off for today.",
+                               "box_min": "Too many boxes. Wait a moment."}[n], wait)
     for n, k in keys:
         limiter.check(k, *LIMITS[n])
 
@@ -413,16 +422,92 @@ def save_greenpt(data: bytes, gpt: dict, pred: dict) -> dict:
     return row
 
 
-def label_photo(split, name, bin_, cond, item, box):
+# ------------------------------------------------------------- item boxes
+def item_box_file(name):
+    return REAL / "item_boxes" / (name[:-4] + ".txt")
+
+
+def clean_boxes(boxes):
+    """Checked [x, y, w, h] boxes (centre and size, 0..1), clipped to the photo."""
+    if not isinstance(boxes, list) or len(boxes) > MAX_ITEM_BOXES:
+        raise ValueError("bad boxes")
+    out = []
+    for b in boxes:
+        if not (isinstance(b, list) and len(b) == 4
+                and all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in b)):
+            raise ValueError("bad box")
+        x, y, w, h = b
+        x1, x2 = (min(1.0, max(0.0, v)) for v in (x - w / 2, x + w / 2))
+        y1, y2 = (min(1.0, max(0.0, v)) for v in (y - h / 2, y + h / 2))
+        if x2 - x1 < 0.01 or y2 - y1 < 0.01:
+            raise ValueError("box is too small")
+        out.append([(x1 + x2) / 2, (y1 + y2) / 2, x2 - x1, y2 - y1])
+    return out
+
+
+def write_item_boxes(name, boxes):
+    f = item_box_file(name)
+    if not boxes:
+        f.unlink(missing_ok=True)
+        return
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text("".join("0 {:.4f} {:.4f} {:.4f} {:.4f}\n".format(*b) for b in boxes))
+
+
+def read_item_boxes(name):
+    f = item_box_file(name)
+    try:
+        return [[float(v) for v in l.split()[1:5]] for l in f.read_text().splitlines() if len(l.split()) == 5]
+    except (OSError, ValueError):
+        return []
+
+
+box_tokens = {}   # token -> (photo name, expiry): lets a visitor box the one photo they just sent
+BOX_TOKEN_SECONDS = 15 * 60
+
+
+def new_box_token(name):
+    now = time.time()
+    with file_lock:
+        for t in [t for t, (_, end) in box_tokens.items() if end < now]:
+            del box_tokens[t]
+        token = secrets.token_urlsafe(16)
+        box_tokens[token] = (name, now + BOX_TOKEN_SECONDS)
+    return token
+
+
+def visitor_boxes(token, boxes):
+    """A visitor's boxes for their own photo. The token works once."""
+    boxes = clean_boxes(boxes)
+    if not boxes:
+        raise ValueError("draw a box first")
+    with file_lock:
+        name, end = box_tokens.get(token, ("", 0))
+        rows = read_rows()
+        row = next((r for r in rows if r["file"] == name and r["split"] == NO_TAG), None)
+        if row is None or end < time.time() or row["box_found"] == "yes":   # "yes" = already labeled by the admin
+            raise ValueError("this photo can't be boxed any more")
+        del box_tokens[token]
+        write_item_boxes(name, boxes)
+        row["box_found"] = "visitor"
+        write_rows(rows)
+    return {"file": name, "boxes": len(boxes)}
+
+
+def label_photo(split, name, bin_, cond, item, box, item_boxes=None):
     """Give a saved photo its bin/condition, and its label file if there is a box.
 
-    condition "no_tag" sends the whole photo to data/real/no_tag/<bin>/ with no box.
+    condition "no_tag" sends the whole photo to data/real/no_tag/<bin>/. item_boxes (a list,
+    may be empty) replaces its item boxes; None leaves them as they are.
     """
     check_name(split, name)
     if bin_ not in BINS or (cond not in CONDITIONS and cond != NO_TAG):
         raise ValueError("pick a bin and a condition")
     if cond == NO_TAG:
         box = None
+        item_boxes = None if item_boxes is None else clean_boxes(item_boxes)
+    else:
+        item_boxes = []
     if box is not None:
         if not (isinstance(box, list) and len(box) == 4 and all(isinstance(v, (int, float)) for v in box)):
             raise ValueError("bad box")
@@ -451,9 +536,14 @@ def label_photo(split, name, bin_, cond, item, box):
             # Label before the image lands, so autolabel --watch never writes the model's guess.
             (lbl_dir / (new_name[:-4] + ".txt")).write_text(f"{CONDITIONS.index(cond)} {x:.4f} {y:.4f} {w:.4f} {h:.4f}\n")
         src.replace(dst_dir / new_name)
+        if item_boxes is None:   # an older page that doesn't send item boxes
+            item_boxes = read_item_boxes(name)
+        if new_name != name:
+            item_box_file(name).unlink(missing_ok=True)
+        write_item_boxes(new_name, item_boxes)
 
         row.update(file=new_name, split=new_split, bin=bin_, condition=cond, item=slug(item),
-                   box_found="yes" if box is not None else "no")
+                   box_found="yes" if box is not None or item_boxes else "no")
         write_rows(rows)
     return row
 
@@ -484,6 +574,7 @@ def delete_photo(split, name):
     with file_lock:
         photo_path(split, name).unlink(missing_ok=True)
         (REAL / "labels" / "test" / (name[:-4] + ".txt")).unlink(missing_ok=True)
+        item_box_file(name).unlink(missing_ok=True)
         write_rows([r for r in read_rows() if not (r["file"] == name and r["split"] == split)])
 
 
@@ -502,6 +593,7 @@ def stats(admin=True):
             "detected": detected,
             "no_tag": no_tag,
             "training": sum(r["split"] in ("train", "val") for r in rows),
+            "item_boxed": sum(r["split"] == NO_TAG and r.get("box_found") in ("yes", "visitor") for r in rows),
             "unlabeled": sum(r["bin"] == "unlabeled" for r in rows),
             "needs_box": sum(r["split"] == "needs_box" for r in rows)}
 
@@ -576,6 +668,8 @@ class Handler(BaseHTTPRequestHandler):
                         r["box"] = [float(v) for v in lbl.read_text().split()[1:5]]
                     except ValueError:
                         pass
+                if r["split"] == NO_TAG:
+                    r["item_boxes"] = read_item_boxes(r["file"])
             self.send_json(rows)
         elif u.path.startswith("/photos/") and self.is_admin():
             parts = u.path.split("/")
@@ -613,17 +707,20 @@ class Handler(BaseHTTPRequestHandler):
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
         admin, ip = self.is_admin(), self.client_ip()
         try:
-            if not admin and u.path != "/api/detect":
+            if not admin and u.path not in ("/api/detect", "/api/itembox"):
                 self.send_json({"error": "only the admin can do that"}, 403)
                 return
             n = int(self.headers.get("Content-Length", 0))
+            if u.path == "/api/itembox" and n > 4096:
+                raise ValueError("too many boxes")
             if n > (MAX_UPLOAD if admin else PUBLIC_MAX_UPLOAD):
                 raise ValueError("photo too large")
             # auto=1: a live-camera frame sent every second or so. It only answers when the models are
             # sure; it never asks GreenPT or saves anything, so it costs nothing beyond the Jetson's time.
             auto = u.path == "/api/detect" and q.get("auto") == "1"
             if not admin:
-                limit(ip, *(("auto_min", "auto_day") if auto else ("detect_min", "detect_day")))
+                limit(ip, *(("auto_min", "auto_day") if auto else ("box_min",) if u.path == "/api/itembox"
+                            else ("detect_min", "detect_day")))
             data = self.rfile.read(n) if n else b""
             if u.path in PHOTO_PATHS:
                 data = clean_photo(data)
@@ -652,7 +749,7 @@ class Handler(BaseHTTPRequestHandler):
                     print(f"  not sure ({pred['src']}) -> saved test/{pred['saved']['file']}")
                 else:
                     pred["saved"] = None
-                    pred["save_note"] = self.public_save(data, pred, gpt, ip)
+                    pred["save_note"], pred["box_token"] = self.public_save(data, pred, gpt, ip)
                 self.send_json(pred)
             elif u.path == "/api/confirm":  # a confident answer was right: keep it as a labeled photo
                 pred = json.loads(q.get("pred", "{}") or "{}")
@@ -667,10 +764,17 @@ class Handler(BaseHTTPRequestHandler):
             elif u.path == "/api/label":
                 body = json.loads(data or b"{}")
                 row = label_photo(q.get("split", ""), q.get("file", ""), body.get("bin"), body.get("condition"),
-                                  body.get("item", ""), body.get("box"))
+                                  body.get("item", ""), body.get("box"), body.get("item_boxes"))
                 where = {"test": "test", NO_TAG: f"no_tag/{row['bin']}"}.get(row["split"], "needs_box (no box)")
                 print(f"  labeled {row['file']}: {row['bin']} / {row['condition']} -> {where}")
                 self.send_json(row)
+            elif u.path == "/api/itembox":  # a visitor boxed the item in the photo they just sent
+                body = json.loads(data or b"{}")
+                if not isinstance(body, dict):
+                    raise ValueError("bad boxes")
+                out = visitor_boxes(str(body.get("token", "")), body.get("boxes"))
+                print(f"  visitor boxed {out['boxes']} item(s) in {out['file']}  [{ip}]")
+                self.send_json({"ok": True, "boxes": out["boxes"]})
             elif u.path == "/api/delete":
                 delete_photo(q.get("split", ""), q.get("file", ""))
                 print(f"  deleted {q.get('split')}/{q.get('file')}")
@@ -686,24 +790,27 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"error": "server error"} if not admin else {"error": f"server error: {e}"}, 500)
 
     def public_save(self, data, pred, gpt, ip):
-        """Keep a visitor's photo for the dataset when it's useful. Returns a short note for the page."""
+        """Keep a visitor's photo for the dataset when it's useful. Returns (a short note for the page,
+        a token to box the item, or None)."""
+        token = None
         if pred["src"] == "NO_TAG" and gpt is None:
-            return "not saved: no sticker and no AI answer"
+            return "not saved: no sticker and no AI answer", None
         if storage_full(len(data)):
-            return "not saved: photo storage is full"
+            return "not saved: photo storage is full", None
         try:
             limit(ip, "save_day")
         except RateLimited:
-            return "not saved: daily photo limit reached"
+            return "not saved: daily photo limit reached", None
         if pred["src"] == "NO_TAG":
             row = save_greenpt(data, gpt, pred)
+            token = new_box_token(row["file"])
             print(f"  visitor photo -> no_tag/{row['bin']}/{row['file']} (GreenPT)  [{ip}]")
         else:  # a sticker the models couldn't read: the admin labels it later
             row = save_pending(data, {**pred, **({"bin": gpt["bin"], "src": "GREENPT", "bin_conf": gpt["confidence"]}
                                                  if gpt else {})})
             print(f"  visitor photo -> test/{row['file']} (needs a label)  [{ip}]")
         note_saved(len(data))
-        return "saved"
+        return "saved", token
 
 
 def lan_ips():
