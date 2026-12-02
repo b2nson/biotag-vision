@@ -88,6 +88,8 @@ python capture_app/server.py      # then open the printed https://<pc-ip>:8000 o
 
 The phone shows the live camera. Point it at a BioTag and tap **Detect**: the PC runs the same steps as the bin (detector, then the tag's code, then the classifier) and shows RECYCLE, COMPOST or LANDFILL. The first visit shows a certificate warning, because the server uses a self-signed certificate (phones only allow the live camera over https). Tap Advanced, then Proceed.
 
+Without `--public` there is no sign-in: anyone who can reach the server can label and delete photos, so only run it like this on your own network. The server refuses requests that come through Tailscale Funnel or Cloudflare (from the internet) unless `--public` is on. `tailscale serve`, which only your tailnet can reach, still works.
+
 - **Confident answer:** tap **Correct** to keep the photo as a labeled one (the detector's box and sticker condition become its label), or **Wrong**.
 - **No sticker found, the classifier is unsure, or you tapped Wrong:** the photo is saved straight away to `data/real/images/test/`. Pick the right bin and sticker condition, and drag a box around the sticker if the detector didn't find one. The label file is written with your answers.
 - **No box:** the photo moves to `data/real/needs_box/` so the test set only holds labeled photos.
@@ -111,8 +113,9 @@ Funnel has to be turned on once in the Tailscale admin console. In public mode:
 
 - **Visitors can only scan.** A BioTag answer is shown and nothing is saved. For an item with no BioTag, GreenPT names the item and bin, and the photo is saved to `data/real/no_tag/<bin>/` with `source` set to `greenpt`. An unreadable sticker is saved to the test set for you to label. After a photo is saved, the visitor can box the item in it, once, for 15 minutes. Those rows have `box_found` set to `visitor` until you save the label yourself, so check them before training.
 - **Rate limits per visitor:** 10 scans a minute, 150 a day, 40 GreenPT lookups a day and 60 saved photos a day. There's also a cap of 400 GreenPT lookups a day for everyone combined, to control cost. Limits reset when the server restarts.
+- **Uploads:** JPEG only, up to 8 MB and 40 megapixels.
 - **Storage cap:** visitors' photos stop being saved once `data/real` reaches `--max-storage-gb` (default 5). Scanning still works.
-- **You are the admin:** the server prints an admin link (`/?admin=…`, key in `capture_app/.admin_key`). Open it once on each of your devices to get the full app: labeling, deleting, browsing photos, and no limits. Delete `.admin_key` to make a new one.
+- **You are the admin:** the server prints an admin link (`/?admin=…`, key in `capture_app/.admin_key`). Open it once on each of your devices to get the full app: labeling, deleting, browsing photos, and no limits. Your devices stay signed in for 90 days. To replace the key and sign every device out, restart with `--new-admin-key`.
 
 GreenPT's bins can be wrong, so check the `source = greenpt` photos before training an item classifier on them.
 
