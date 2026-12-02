@@ -1,6 +1,13 @@
-"""On-screen UI: live camera view plus a large banner with the result."""
+"""On-screen UI: live camera view plus the result panel.
+
+Same look as app/run_bin.py: the layout comes from the Figma file "BioTag Bin Screen"
+(frame "jetson/biotag: Lid open") and is drawn with the shared pieces in app/bin_screen.py.
+If that file can't be found (the jetson/ folder copied on its own), the older plain screen is used.
+"""
 from __future__ import annotations
 
+import importlib.util
+from pathlib import Path
 from typing import Optional
 
 import cv2
@@ -8,12 +15,87 @@ import numpy as np
 
 from .types import Decision, Observation
 
-COLORS = {"R": (200, 110, 20), "C": (60, 150, 40), "L": (70, 70, 70)}   # BGR
+COLORS = {"R": (200, 110, 20), "C": (60, 150, 40), "L": (70, 70, 70)}   # BGR, plain screen only
 FONT = cv2.FONT_HERSHEY_SIMPLEX
 WINDOW = "BioTag"
 
 
+def _load_ui():
+    path = Path(__file__).resolve().parents[2] / "app" / "bin_screen.py"
+    if not path.exists():
+        return None
+    spec = importlib.util.spec_from_file_location("biotag_bin_screen", path)
+    mod = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(mod)
+    except Exception as e:  # keep the bin running on the plain screen
+        print(f"[display] {path} failed to load ({e!r}); using the plain screen")
+        return None
+    return mod
+
+
+ui = _load_ui()
+
+STATE_NOTE = {"IDLE": "Watching", "OPEN": "Lid open", "COOLDOWN": "Cooling down"}
+LID = {"IDLE": "Closed", "OPEN": "Open", "COOLDOWN": "Closing"}
+READ_BY = {"tag": "BioTag", "vision": "Item AI", "unsure": "Unsure"}
+
+
 def render(image: np.ndarray, state: str, decision: Optional[Decision],
+           obs: Optional[Observation], link_ok: bool, vision_ok: bool) -> np.ndarray:
+    if ui is None:
+        return _render_basic(image, state, decision, obs, link_ok, vision_ok)
+    C = ui.C
+    canvas, txt = ui.new_canvas()
+
+    shapes, labels = [], []
+    if obs is not None:
+        if obs.tag_read.points is not None:
+            shapes.append(("poly", obs.tag_read.points, C["unsure"] if obs.tag_read.damaged else C["live"], 3))
+        for d in obs.detections:
+            if d.box:
+                shapes.append(("rect", d.box, C["muted"], 2, 6))
+                labels.append((d.box, f"{(d.label or d.material).upper()} {d.confidence:.0%}"))
+    to_canvas = ui.video(canvas, image, shapes)
+    for box, label in labels:
+        x, y = to_canvas(box[0], box[1])
+        ui.tag(canvas, txt, x - 1, y - 6, label, C["border"])
+    ui.live_chip(canvas, txt, STATE_NOTE.get(state, state.capitalize()))
+
+    y = ui.title(txt)
+    if decision is not None:
+        over = "LID OPEN \u00b7 DROP IT IN" if state == "OPEN" else "PUT IT IN"
+        y = ui.result_card(canvas, txt, y, ui.bin_color(decision.bin_name.lower()), over,
+                           decision.bin_name, decision.material_name)
+        rows = [("Material", decision.material_name),
+                ("Read by", READ_BY.get(decision.source, decision.source.capitalize())),
+                ("Confidence", f"{decision.confidence:.0%}")]
+        if decision.item_id:
+            rows.append(("Item", decision.item_id))
+        if decision.reason:
+            rows.append(("Why", decision.reason))
+    else:
+        sub, rows = "Hold the item up to the camera", [("BioTag", "None in view")]
+        if obs is not None and obs.tag_read.damaged:
+            sub, rows = "Tag is damaged, checking the item", [("BioTag", "Damaged")]
+        elif obs is not None and (obs.present or obs.detections):
+            sub = "Looking\u2026"
+        if obs is not None and obs.detections:
+            rows.append(("Items seen", str(len(obs.detections))))
+        y = ui.result_card(canvas, txt, y, None, "WAITING", "Ready", sub)
+    ui.details(canvas, txt, y, rows)
+
+    y = ui.bottom_top(3)                          # system status, pinned to the bottom
+    txt.add(ui.PANEL_X, y, "SYSTEM", "semibold", 12, C["muted"], tracking=0.10)
+    ui.dot_rows(canvas, txt, y + 9 + 10, [
+        (C["live"] if link_ok else C["error"], "ESP32 link", "Connected" if link_ok else "Offline"),
+        (C["live"] if vision_ok else C["muted"], "Vision", "On" if vision_ok else "Off (tag only)"),
+        (C["muted"], "Lid", LID.get(state, state.capitalize())),
+    ])
+    return ui.finish(canvas, txt)
+
+
+def _render_basic(image: np.ndarray, state: str, decision: Optional[Decision],
            obs: Optional[Observation], link_ok: bool, vision_ok: bool) -> np.ndarray:
     canvas = image.copy()
     h, w = canvas.shape[:2]
