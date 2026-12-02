@@ -60,6 +60,7 @@ Run the trained models on the camera:
 - `--source usb` uses the first USB webcam (the default bin service does this); `--source csi` for a Pi Camera, where `--flip 2` turns it if the camera is mounted upside down. `--source csi:1` for the second camera connector.
 - Default is 1280x720 at 60 fps, a native IMX219 mode. With the `.pt` models it runs at about 20-30 FPS.
 - `--no-display --max-frames 150` is a quick check over SSH.
+- After sorting an item, the bin waits for an empty view before counting the next one, so one item isn't counted twice. If you swap items without the view going empty, a different QR code counts as a new item straight away. A different bin counts after 10 steady frames (2× `--stable`). A second item for the same bin with an unreadable tag still needs the empty view.
 - The screen layout comes from the Figma file [BioTag Bin Screen](https://www.figma.com/design/Oocve3b9zbsuCmi3gVSdun) and is drawn by `app/bin_screen.py`. The other bin app's screen (`jetson/biotag/display.py`) uses the same pieces, with system status in place of the session counts. Its colors are the Figma file's color variables. Text uses Inter, from `assets/fonts/` (SIL Open Font License). If Pillow or the fonts are missing, it falls back to OpenCV's built-in font.
 
 ### MobileNetV3 webcam demo
