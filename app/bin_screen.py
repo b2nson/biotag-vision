@@ -4,7 +4,9 @@ Layout, colors and type follow the Figma design "BioTag Bin Screen" (frames "Rea
 "Sorted: Recycle"; the color names below are its variables). Text is drawn with Inter from
 assets/fonts through Pillow; if Pillow or the fonts are missing it falls back to OpenCV's font.
 
-draw(frame, dets, state, counts, fps, items=...) returns a 1280x720 BGR image.
+draw(frame, dets, state, counts, fps, items=...) returns a 1280x720 BGR image for app/run_bin.py.
+The pieces it is built from (video, live_chip, title, result_card, details, dot_rows, ...) are also
+used by the other bin app's screen, jetson/biotag/display.py.
   state["banner_bin"]  bin just sorted (shows the colored result card), or absent for "Ready"
   state["banner_sub"]  line under the big word
   state["info"]        detail rows, "Label: value" strings
@@ -34,6 +36,7 @@ def _bgr(h):
 C = {k: _bgr(v) for k, v in {
     "bg": "#0F1216", "surface": "#1A1F25", "border": "#2A313A", "text": "#F3F5F7", "muted": "#8B95A1",
     "recycle": "#2F80ED", "compost": "#34A853", "landfill": "#6B7280", "unsure": "#F2A93B", "live": "#34D399",
+    "error": "#EF4444",
 }.items()}
 BINS = ("recycle", "compost", "landfill")
 
@@ -176,13 +179,13 @@ class Text:
         return img
 
 
-# ---------------------------------------------------------------- screen
+# ---------------------------------------------------------------- pieces
 def _split(line):
     label, sep, value = line.partition(": ")
     return (label, value) if sep else (line, "")
 
 
-def _tag(img, txt, x, y, label, col):
+def tag(img, txt, x, y, label, col):
     """A colored pill with a white label whose bottom-left corner is at (x, y)."""
     size, padx, h = 14, 10, 26
     w = int(txt.width(label, "semibold", size, 0.02)) + 2 * padx
@@ -201,87 +204,83 @@ def _background():
     return bg
 
 
-def draw(frame, dets, state, counts, fps, canvas_size=(W, H), items=()):
-    canvas = _background().copy()
-    txt = Text()
+def new_canvas():
+    return _background().copy(), Text()
 
-    # ---- camera card
+
+def video(canvas, frame, shapes=()):
+    """Paste the camera frame, letterboxed, into the camera card. shapes are drawn on it first, in frame
+    pixels: ("rect", (x1, y1, x2, y2), color, thickness, radius) or ("poly", points, color, thickness).
+    Returns to_canvas(x, y), which maps a frame point to the canvas (for labels drawn over the card)."""
     vx, vy, vw, vh = VIDEO
     fh, fw = frame.shape[:2]
     s = min(vw / fw, vh / fh)
     sw, sh = int(fw * s), int(fh * s)
     ox, oy = vx + (vw - sw) // 2, vy + (vh - sh) // 2
     vid = cv2.resize(frame, (sw, sh))
-
-    for it in items:                              # whole items, colored by their bin
-        x1, y1, x2, y2 = [int(v * s) for v in it["box"]]
-        unsure = it.get("src") == "UNSURE"
-        col = C["unsure"] if unsure else bin_color(it["bin"])
-        rrect(vid, x1, y1, x2 - x1, y2 - y1, 6, col, 3)
-    for d in dets:                                # BioTag stickers
-        x1, y1, x2, y2 = [int(v * s) for v in d["box"]]
-        col = bin_color(d["bin"]) if d.get("bin") else C["muted"]
-        rrect(vid, x1, y1, x2 - x1, y2 - y1, 4, col, 2)
+    for kind, geo, col, th, *more in shapes:
+        if kind == "rect":
+            x1, y1, x2, y2 = [int(v * s) for v in geo]
+            rrect(vid, x1, y1, x2 - x1, y2 - y1, more[0] if more else 6, col, th)
+        else:
+            pts = (np.asarray(geo, np.float32).reshape(-1, 2) * s).astype(np.int32)
+            cv2.polylines(vid, [pts], True, col, th, cv2.LINE_AA)
     canvas[oy:oy + sh, ox:ox + sw] = vid
     round_corners(canvas, vx, vy, vw, vh, RADIUS, C["bg"])  # keep the card's corners round over the video
+    return lambda x, y: (x * s + ox, y * s + oy)
 
-    for it in items:
-        x1, y1 = it["box"][0] * s + ox, it["box"][1] * s + oy
-        unsure = it.get("src") == "UNSURE"
-        label = f"{it['bin'].upper()} {it['conf']:.0%}" + (" ?" if unsure else "")
-        _tag(canvas, txt, x1 - 1, y1 - 6, label, C["unsure"] if unsure else bin_color(it["bin"]))
-    for d in dets:
-        x1, y1 = d["box"][0] * s + ox, d["box"][1] * s + oy
-        label = f"TAG {d['bin'].upper()} {d['bin_conf']:.0%}" if d.get("bin") else f"TAG {d['conf']:.0%}"
-        _tag(canvas, txt, x1 - 1, y1 - 6, label, bin_color(d["bin"]) if d.get("bin") else C["border"])
 
-    # live chip, top-left of the camera card
-    fps_s = f"{fps:.1f} FPS"
-    cw = 12 + 8 + 8 + int(txt.width("LIVE", "semibold", 13, 0.06)) + 8 + int(txt.width(fps_s, "medium", 13)) + 12
-    cx, cy = vx + 16, vy + 16
+def live_chip(canvas, txt, note="", dot=None):
+    """The "LIVE  <note>" chip at the top-left of the camera card."""
+    cw = 12 + 8 + 8 + int(txt.width("LIVE", "semibold", 13, 0.06)) + 12
+    if note:
+        cw += 8 + int(txt.width(note, "medium", 13))
+    cx, cy = VIDEO[0] + 16, VIDEO[1] + 16
     roi = canvas[cy:cy + 28, cx:cx + cw]
     chip = roi.copy()
     rrect(chip, 0, 0, cw, 28, 14, C["bg"])
     cv2.addWeighted(chip, 0.75, roi, 0.25, 0, dst=roi)
-    cv2.circle(canvas, (cx + 16, cy + 14), 4, C["live"], -1, cv2.LINE_AA)
+    cv2.circle(canvas, (cx + 16, cy + 14), 4, dot or C["live"], -1, cv2.LINE_AA)
     txt.add(cx + 28, cy + 9, "LIVE", "semibold", 13, C["text"], tracking=0.06)
-    txt.add(cx + 28 + txt.width("LIVE", "semibold", 13, 0.06) + 8, cy + 9, fps_s, "medium", 13, C["muted"])
+    if note:
+        txt.add(cx + 28 + txt.width("LIVE", "semibold", 13, 0.06) + 8, cy + 9, note, "medium", 13, C["muted"])
 
-    # ---- side panel
-    px, right = PANEL_X, PANEL_X + PANEL_W
+
+def title(txt):
+    """'BioTag Smart Bin' at the top of the panel. Returns the y where the next section starts."""
     y = PAD + 6
-    txt.add(px, y + 1, "BioTag", "bold", 20, C["text"])
-    txt.add(px + txt.width("BioTag ", "bold", 20), y + 1, "Smart Bin", "medium", 20, C["muted"])
-    y += 24 + 24
+    txt.add(PANEL_X, y + 1, "BioTag", "bold", 20, C["text"])
+    txt.add(PANEL_X + txt.width("BioTag ", "bold", 20), y + 1, "Smart Bin", "medium", 20, C["muted"])
+    return y + 24 + 24
 
-    # result card
-    cur = state.get("banner_bin")
-    card_h = 176
-    if cur:
-        col = bin_color(cur)
-        rrect(canvas, px, y, PANEL_W, card_h, RADIUS, col)
-        over, big, big_size = "PUT IT IN", cur.upper(), 44
-        over_col, sub_col = _blend(col, C["text"], 0.8), _blend(col, C["text"], 0.85)
+
+def result_card(canvas, txt, y, color, over, big, sub):
+    """The big card: filled with color (a sorted item), or an outlined empty card when color is None."""
+    px, card_h = PANEL_X, 176
+    if color is not None:
+        rrect(canvas, px, y, PANEL_W, card_h, RADIUS, color)
+        big_size, over_col, sub_col = 44, _blend(color, C["text"], 0.8), _blend(color, C["text"], 0.85)
     else:
         rrect(canvas, px, y, PANEL_W, card_h, RADIUS, C["border"])
         rrect(canvas, px + 1, y + 1, PANEL_W - 2, card_h - 2, RADIUS - 1, C["surface"])
-        over, big, big_size = "WAITING", "Ready", 40
-        over_col, sub_col = C["muted"], C["muted"]
-    sub = txt.fit(state.get("banner_sub", "Place an item under the camera"), "medium", 15, PANEL_W - 48)
-    # overline 12 + 6 + big (cap ~0.73em) + 6 + sub 15, centered in the card
+        big_size, over_col, sub_col = 40, C["muted"], C["muted"]
+    big = txt.fit(big, "bold", big_size, PANEL_W - 48)
+    sub = txt.fit(sub, "medium", 15, PANEL_W - 48)
     big_cap = int(big_size * 0.73)
-    block = 9 + 14 + big_cap + 14 + 11
+    block = 9 + 14 + big_cap + 14 + 11           # overline, gap, big word, gap, sub line
     ty = y + (card_h - block) // 2
     txt.add(px + 24, ty, over, "semibold", 12, over_col, tracking=0.10)
-    txt.add(px + 24, ty + 9 + 14, big, "bold", big_size, C["text"], tracking=0.02 if cur else -0.01)
+    txt.add(px + 24, ty + 9 + 14, big, "bold", big_size, C["text"], tracking=0.02 if color is not None else -0.01)
     txt.add(px + 24, ty + 9 + 14 + big_cap + 14, sub, "medium", 15, sub_col)
-    y += card_h + 24
+    return y + card_h + 24
 
-    # details
-    txt.add(px, y, "DETAILS", "semibold", 12, C["muted"], tracking=0.10)
+
+def details(canvas, txt, y, rows, heading="DETAILS", max_rows=6):
+    """Label/value rows (gray label, white value on the right) under an overline."""
+    px, right = PANEL_X, PANEL_X + PANEL_W
+    txt.add(px, y, heading, "semibold", 12, C["muted"], tracking=0.10)
     y += 9 + 4
-    for line in state.get("info", [])[:6]:
-        label, value = _split(line)
+    for label, value in rows[:max_rows]:
         txt.add(px, y + 11, label, "medium", 15, C["muted"])
         if value:
             lw = txt.width(label, "medium", 15)
@@ -289,15 +288,30 @@ def draw(frame, dets, state, counts, fps, canvas_size=(W, H), items=()):
                     align="right")
         cv2.line(canvas, (px, y + 31), (right - 1, y + 31), C["border"], 1)
         y += 32 + 4
+    return y
 
-    # session counts, pinned to the bottom
-    rows_h = 3 * 30 + 2 * 2
-    y = H - PAD - 8 - rows_h - 10 - 8 - 10 - 9
-    total = sum(counts.get(b, 0) for b in BINS)
-    txt.add(px, y, "SORTED THIS SESSION", "semibold", 12, C["muted"], tracking=0.10)
-    txt.add(right, y, f"{total} TOTAL", "semibold", 12, C["muted"], align="right", tracking=0.10)
-    y += 9 + 10
+
+def dot_rows(canvas, txt, y, rows):
+    """Rows of colored dot + name + value on the right, 32 px apart: (color, name, value)."""
+    px, right = PANEL_X, PANEL_X + PANEL_W
+    for color, name, value in rows:
+        cv2.circle(canvas, (px + 5, y + 15), 5, color, -1, cv2.LINE_AA)
+        txt.add(px + 22, y + 9, name, "medium", 16, C["text"])
+        txt.add(right, y + 9, str(value), "semibold", 16, C["text"], align="right")
+        y += 30 + 2
+    return y
+
+
+def bottom_top(n_rows, bar=False):
+    """y where a bottom-pinned section (overline, optional share bar, n dot rows) starts."""
+    return H - PAD - 8 - (n_rows * 32 - 2) - 10 - (18 if bar else 0) - 9
+
+
+def share_bar(canvas, y, counts):
+    """The 8 px bar split by each bin's share of counts."""
+    px, right = PANEL_X, PANEL_X + PANEL_W
     rrect(canvas, px, y, PANEL_W, 8, 4, C["surface"])
+    total = sum(counts.get(b, 0) for b in BINS)
     if total:
         shown = [b for b in BINS if counts.get(b, 0)]
         avail = PANEL_W - 3 * (len(shown) - 1)
@@ -310,14 +324,49 @@ def draw(frame, dets, state, counts, fps, canvas_size=(W, H), items=()):
             x += w + 3
         canvas[y:y + 8, px:right] = bar
         round_corners(canvas, px, y, PANEL_W, 8, 4, C["bg"])
-    y += 8 + 10
-    for b in BINS:
-        cv2.circle(canvas, (px + 5, y + 15), 5, bin_color(b), -1, cv2.LINE_AA)
-        txt.add(px + 22, y + 9, b.capitalize(), "medium", 16, C["text"])
-        txt.add(right, y + 9, str(counts.get(b, 0)), "semibold", 16, C["text"], align="right")
-        y += 30 + 2
+    return y + 8 + 10
 
+
+def finish(canvas, txt, canvas_size=(W, H)):
     canvas = txt.render(canvas)
     if canvas_size != (W, H):
         canvas = cv2.resize(canvas, canvas_size, interpolation=cv2.INTER_AREA)
     return canvas
+
+
+# ---------------------------------------------------------------- screen
+def draw(frame, dets, state, counts, fps, canvas_size=(W, H), items=()):
+    canvas, txt = new_canvas()
+
+    def unsure(it):
+        return it.get("src") == "UNSURE"
+
+    shapes = [("rect", it["box"], C["unsure"] if unsure(it) else bin_color(it["bin"]), 3, 6) for it in items]
+    shapes += [("rect", d["box"], bin_color(d["bin"]) if d.get("bin") else C["muted"], 2, 4) for d in dets]
+    to_canvas = video(canvas, frame, shapes)
+    for it in items:                              # whole items, colored by their bin
+        x, y = to_canvas(it["box"][0], it["box"][1])
+        label = f"{it['bin'].upper()} {it['conf']:.0%}" + (" ?" if unsure(it) else "")
+        tag(canvas, txt, x - 1, y - 6, label, C["unsure"] if unsure(it) else bin_color(it["bin"]))
+    for d in dets:                                # BioTag stickers
+        x, y = to_canvas(d["box"][0], d["box"][1])
+        label = f"TAG {d['bin'].upper()} {d['bin_conf']:.0%}" if d.get("bin") else f"TAG {d['conf']:.0%}"
+        tag(canvas, txt, x - 1, y - 6, label, bin_color(d["bin"]) if d.get("bin") else C["border"])
+    live_chip(canvas, txt, f"{fps:.1f} FPS")
+
+    y = title(txt)
+    cur = state.get("banner_bin")
+    sub = state.get("banner_sub", "Place an item under the camera")
+    if cur:
+        y = result_card(canvas, txt, y, bin_color(cur), "PUT IT IN", cur.upper(), sub)
+    else:
+        y = result_card(canvas, txt, y, None, "WAITING", "Ready", sub)
+    details(canvas, txt, y, [_split(line) for line in state.get("info", [])])
+
+    y = bottom_top(3, bar=True)                   # session counts, pinned to the bottom
+    total = sum(counts.get(b, 0) for b in BINS)
+    txt.add(PANEL_X, y, "SORTED THIS SESSION", "semibold", 12, C["muted"], tracking=0.10)
+    txt.add(PANEL_X + PANEL_W, y, f"{total} TOTAL", "semibold", 12, C["muted"], align="right", tracking=0.10)
+    y = share_bar(canvas, y + 9 + 10, counts)
+    dot_rows(canvas, txt, y, [(bin_color(b), b.capitalize(), counts.get(b, 0)) for b in BINS])
+    return finish(canvas, txt, canvas_size)
