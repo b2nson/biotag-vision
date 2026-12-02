@@ -39,8 +39,9 @@ from datetime import datetime
 from pathlib import Path
 
 import cv2
-import numpy as np
 from ultralytics import YOLO
+
+from bin_screen import draw  # the live screen (layout from the Figma design "BioTag Bin Screen")
 
 try:  # second QR decoder, much better on blurry or stained tags (needs libzbar0)
     from pyzbar import pyzbar as _zbar
@@ -49,7 +50,6 @@ except Exception:
 
 CONDITIONS = ["clean", "occluded", "stained", "damaged"]
 # BGR colours for the screen
-BIN_COLORS = {"recycle": (200, 120, 30), "compost": (60, 160, 60), "landfill": (110, 110, 110)}
 BIN_BYTES = {"recycle": b"R", "compost": b"C", "landfill": b"T"}
 # Rcycl product code -> bin. Same table the Jetson app uses, copied from the Rcycl phone app.
 RCYCL_CODES = Path(__file__).resolve().parents[1] / "jetson" / "biotag" / "rcycl_codes.json"
@@ -212,10 +212,6 @@ def bin_from_payload(payload, bins, codes=None):
     return None
 
 
-def bin_color(b):
-    return BIN_COLORS.get(b, (180, 120, 200))
-
-
 class Serial:
     def __init__(self, port, baud):
         self.s = None
@@ -335,68 +331,6 @@ def boxed_decision(items, tag_decision):
         return tag_decision, False
     it = min(items, key=lambda i: i["conf"])      # the least certain item
     return (it["bin"], it["src"], it["conf"], "no_tag", 0.0, ""), False
-
-
-# ------------------------------------------------------------------ screen
-def draw(frame, dets, state, counts, fps, canvas_size=(1280, 720), items=()):
-    W, H = canvas_size
-    panel_w = 340
-    vid_w = W - panel_w
-    canvas = np.full((H, W, 3), 28, np.uint8)
-
-    # video + boxes
-    fh, fw = frame.shape[:2]
-    s = min(vid_w / fw, H / fh)
-    vw, vh = int(fw * s), int(fh * s)
-    vid = cv2.resize(frame, (vw, vh))
-    for it in items:
-        x1, y1, x2, y2 = [int(v * s) for v in it["box"]]
-        col = bin_color(it["bin"])
-        cv2.rectangle(vid, (x1, y1), (x2, y2), col, 3)
-        label = f"{it['bin'].upper()} {it['conf']:.0%}" + (" ?" if it["src"] == "UNSURE" else "")
-        (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.6, 2)
-        tx, ty = max(0, min(x1, vw - tw - 8)), max(th + 8, y1)   # keep the label on screen
-        cv2.rectangle(vid, (tx, ty - th - 8), (tx + tw + 8, ty), col, -1)
-        cv2.putText(vid, label, (tx + 4, ty - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
-    for d in dets:
-        x1, y1, x2, y2 = [int(v * s) for v in d["box"]]
-        col = bin_color(d.get("bin", "landfill"))
-        cv2.rectangle(vid, (x1, y1), (x2, y2), col, 3)
-        label = f"{d['cond']} {d['conf']:.2f}"
-        if d.get("bin"):
-            label += f" -> {d['bin'].upper()} ({d['src']} {d['bin_conf']:.2f})"
-        (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.55, 2)
-        cv2.rectangle(vid, (x1, max(0, y1 - th - 8)), (x1 + tw + 6, y1), col, -1)
-        cv2.putText(vid, label, (x1 + 3, y1 - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (255, 255, 255), 2)
-    oy, ox = (H - vh) // 2, (vid_w - vw) // 2
-    canvas[oy:oy + vh, ox:ox + vw] = vid
-
-    # side panel
-    x0 = vid_w + 20
-    cv2.putText(canvas, "BioTag Smart Bin", (x0, 45), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (240, 240, 240), 2)
-    cur = state.get("banner_bin")
-    box_col = bin_color(cur) if cur else (60, 60, 60)
-    cv2.rectangle(canvas, (x0, 70), (W - 20, 230), box_col, -1)
-    big = cur.upper() if cur else "READY"
-    (tw, _), _ = cv2.getTextSize(big, cv2.FONT_HERSHEY_DUPLEX, 1.4, 3)
-    cv2.putText(canvas, big, (x0 + (panel_w - 40 - tw) // 2, 150), cv2.FONT_HERSHEY_DUPLEX, 1.4, (255, 255, 255), 3)
-    sub = state.get("banner_sub", "Place item under the camera")
-    cv2.putText(canvas, sub, (x0 + 12, 205), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
-
-    y = 275
-    for line in state.get("info", []):
-        cv2.putText(canvas, line, (x0, y), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (210, 210, 210), 1)
-        y += 26
-
-    y = H - 150
-    cv2.putText(canvas, "Sorted this session", (x0, y), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (240, 240, 240), 1)
-    for b in ("recycle", "compost", "landfill"):
-        y += 32
-        cv2.rectangle(canvas, (x0, y - 18), (x0 + 18, y), bin_color(b), -1)
-        cv2.putText(canvas, f"{b.capitalize():<9} {counts.get(b, 0)}", (x0 + 30, y - 2),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.65, (240, 240, 240), 2)
-    cv2.putText(canvas, f"{fps:4.1f} FPS", (W - 110, H - 15), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (150, 150, 150), 1)
-    return canvas
 
 
 # -------------------------------------------------------------------- main
@@ -584,19 +518,21 @@ def main():
             print(f"[sorted] {b:<9} via {src:<6} conf={conf:.2f} tag={cond}")
         elif now > banner_until and armed:  # not armed = the sorted item is still there, keep showing its bin
             state.pop("banner_bin", None)
-            state["banner_sub"] = "Place item under the camera"
+            state["banner_sub"] = "Place an item under the camera"
 
         if decision:
             b, src, conf, cond, dconf, payload = decision
+            read_by = {"TAG": "BioTag", "AI": "Sticker AI", "ITEM": "Item AI", "UNSURE": "Unsure"}.get(src, src)
             if cond == "no_tag":
-                state["info"] = ["No BioTag in view", "Read by: item AI", f"Bin guess: {b} ({conf:.0%})"]
+                state["info"] = ["BioTag: None in view", "Read by: Item AI", f"Bin guess: {b.capitalize()} {conf:.0%}"]
             else:
-                state["info"] = [f"Tag found: {dconf:.0%}", f"Condition: {cond}", f"Read by: {src}",
-                                 f"Bin guess: {b} ({conf:.0%})"] + ([f"Code: {payload[:24]}"] if payload else [])
+                state["info"] = [f"Tag found: {dconf:.0%}", f"Condition: {cond.replace('biotag_', '').capitalize()}",
+                                 f"Read by: {read_by}", f"Bin guess: {b.capitalize()} {conf:.0%}"] \
+                                + ([f"Code: {payload}"] if payload else [])
         elif mixed:
-            state["info"] = ["Items for different bins", "One at a time, please"]
+            state["info"] = ["Items: Different bins", "Tip: One at a time, please"]
         else:
-            state["info"] = ["No BioTag in view"]
+            state["info"] = ["BioTag: None in view"]
 
         dt = time.time() - t_prev
         t_prev = time.time()

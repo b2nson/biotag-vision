@@ -1,0 +1,323 @@
+"""The bin's live screen: camera view with item boxes on the left, result panel on the right.
+
+Layout, colors and type follow the Figma design "BioTag Bin Screen" (frames "Ready" and
+"Sorted: Recycle"; the color names below are its variables). Text is drawn with Inter from
+assets/fonts through Pillow; if Pillow or the fonts are missing it falls back to OpenCV's font.
+
+draw(frame, dets, state, counts, fps, items=...) returns a 1280x720 BGR image.
+  state["banner_bin"]  bin just sorted (shows the colored result card), or absent for "Ready"
+  state["banner_sub"]  line under the big word
+  state["info"]        detail rows, "Label: value" strings
+"""
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+try:
+    from PIL import Image, ImageDraw, ImageFont
+except ImportError:  # pragma: no cover - Pillow ships with ultralytics
+    Image = None
+
+FONT_DIR = Path(__file__).resolve().parent.parent / "assets" / "fonts"
+FONT_FILES = {"medium": "Inter-Medium.ttf", "semibold": "Inter-SemiBold.ttf", "bold": "Inter-Bold.ttf"}
+
+
+def _bgr(h):
+    return int(h[5:7], 16), int(h[3:5], 16), int(h[1:3], 16)
+
+
+# Figma variables (collection "BioTag"), as BGR
+C = {k: _bgr(v) for k, v in {
+    "bg": "#0F1216", "surface": "#1A1F25", "border": "#2A313A", "text": "#F3F5F7", "muted": "#8B95A1",
+    "recycle": "#2F80ED", "compost": "#34A853", "landfill": "#6B7280", "unsure": "#F2A93B", "live": "#34D399",
+}.items()}
+BINS = ("recycle", "compost", "landfill")
+
+W, H = 1280, 720
+PAD = 16
+VIDEO = (PAD, PAD, 932, H - 2 * PAD)            # x, y, w, h of the camera card
+PANEL_X, PANEL_W = PAD + 932 + PAD, 300
+RADIUS = 14
+
+
+def bin_color(b):
+    return C.get(b, C["unsure"])
+
+
+def _blend(a, b, t):
+    """Color a mixed toward b by t (0..1): stands in for Figma's layer opacity."""
+    return tuple(int(round(x + (y - x) * t)) for x, y in zip(a, b))
+
+
+# ---------------------------------------------------------------- shapes
+def rrect(img, x, y, w, h, r, color, thickness=-1):
+    """Rounded rectangle, filled (thickness=-1) or outlined, anti-aliased."""
+    x, y, w, h, r = int(x), int(y), int(w), int(h), int(min(r, w / 2, h / 2))
+    x2, y2 = x + w - 1, y + h - 1
+    if thickness < 0:
+        cv2.rectangle(img, (x + r, y), (x2 - r, y2), color, -1)
+        cv2.rectangle(img, (x, y + r), (x2, y2 - r), color, -1)
+        for cx, cy in ((x + r, y + r), (x2 - r, y + r), (x + r, y2 - r), (x2 - r, y2 - r)):
+            cv2.circle(img, (cx, cy), r, color, -1, cv2.LINE_AA)
+        return
+    t = thickness
+    for p, q in (((x + r, y), (x2 - r, y)), ((x + r, y2), (x2 - r, y2)),
+                 ((x, y + r), (x, y2 - r)), ((x2, y + r), (x2, y2 - r))):
+        cv2.line(img, p, q, color, t, cv2.LINE_AA)
+    for (cx, cy), a in (((x + r, y + r), 180), ((x2 - r, y + r), 270), ((x2 - r, y2 - r), 0), ((x + r, y2 - r), 90)):
+        cv2.ellipse(img, (cx, cy), (r, r), a, 0, 90, color, t, cv2.LINE_AA)
+
+
+@lru_cache(maxsize=4)
+def _outside_mask(w, h, r):
+    """True where a w x h box lies outside its rounded corners."""
+    m = np.zeros((h, w), np.uint8)
+    rrect(m, 0, 0, w, h, r, 255)
+    return m < 128
+
+
+def round_corners(img, x, y, w, h, r, color):
+    """Paint color outside the rounded corners of the box (only the four r x r corner squares)."""
+    out = _outside_mask(2 * r, 2 * r, r)
+    for cx, cy, sl in ((x, y, (slice(0, r), slice(0, r))), (x + w - r, y, (slice(0, r), slice(r, 2 * r))),
+                       (x, y + h - r, (slice(r, 2 * r), slice(0, r))),
+                       (x + w - r, y + h - r, (slice(r, 2 * r), slice(r, 2 * r)))):
+        img[cy:cy + r, cx:cx + r][out[sl]] = color
+
+
+# ------------------------------------------------------------------ text
+@lru_cache(maxsize=32)
+def _font(weight, size):
+    if Image is None:
+        return None
+    try:
+        return ImageFont.truetype(str(FONT_DIR / FONT_FILES[weight]), size)
+    except OSError:
+        return None
+
+
+@lru_cache(maxsize=4096)
+def _width(s, weight, size, tracking):
+    f = _font(weight, size)
+    if f is None:
+        return cv2.getTextSize(s, cv2.FONT_HERSHEY_SIMPLEX, size / 30, 1)[0][0]
+    if tracking:  # letter-spaced text is drawn one letter at a time, so measure it that way too
+        return sum(f.getlength(ch) for ch in s) + tracking * size * max(0, len(s) - 1)
+    return f.getlength(s)
+
+
+@lru_cache(maxsize=1024)
+def _sprite(s, weight, size, tracking):
+    """(alpha mask as float32 HxWx1, x offset, y offset from the capital-letter top). Rendered once per
+    string: most labels repeat every frame, and Pillow is far slower than blending a cached mask."""
+    f = _font(weight, size)
+    ascent, descent = f.getmetrics()
+    cap = -f.getbbox("H", anchor="ls")[1]
+    pad = 2
+    w = int(np.ceil(_width(s, weight, size, tracking))) + 2 * pad
+    im = Image.new("L", (max(1, w), ascent + descent + 2 * pad), 0)
+    d = ImageDraw.Draw(im)
+    x = pad
+    if tracking:
+        for ch in s:
+            d.text((x, pad + ascent), ch, font=f, fill=255, anchor="ls")
+            x += f.getlength(ch) + tracking * size
+    else:
+        d.text((x, pad + ascent), s, font=f, fill=255, anchor="ls")
+    a = np.asarray(im, np.float32)[..., None] / 255.0
+    return a, -pad, -(pad + ascent - cap)
+
+
+class Text:
+    """Text placed while the shapes are drawn, blended in at the end (so it sits on top)."""
+
+    def __init__(self):
+        self.items = []
+
+    def width(self, s, weight, size, tracking=0.0):
+        return _width(s, weight, size, tracking)
+
+    def fit(self, s, weight, size, max_w):
+        """s, cut short with an ellipsis if it is wider than max_w."""
+        if self.width(s, weight, size) <= max_w:
+            return s
+        while s and self.width(s + "…", weight, size) > max_w:
+            s = s[:-1]
+        return s.rstrip() + "…"
+
+    def add(self, x, y, s, weight, size, color, align="left", tracking=0.0):
+        """y is the top of the capital letters; tracking is extra space per letter, in em."""
+        if align != "left":
+            w = self.width(s, weight, size, tracking)
+            x -= w if align == "right" else w / 2
+        self.items.append((x, y, s, weight, size, color, tracking))
+
+    def render(self, img):
+        if any(_font(w, sz) is None for _, _, _, w, sz, _, _ in self.items):   # no Pillow / fonts
+            for x, y, s, weight, size, color, _ in self.items:
+                cv2.putText(img, s, (int(x), int(y + size * 0.72)), cv2.FONT_HERSHEY_SIMPLEX, size / 30, color,
+                            2 if weight != "medium" else 1, cv2.LINE_AA)
+            return img
+        H, W = img.shape[:2]
+        for x, y, s, weight, size, color, tracking in self.items:
+            a, dx, dy = _sprite(s, weight, size, tracking)
+            x0, y0 = int(round(x)) + dx, int(round(y)) + dy
+            x1, y1 = max(0, x0), max(0, y0)
+            x2, y2 = min(W, x0 + a.shape[1]), min(H, y0 + a.shape[0])
+            if x2 <= x1 or y2 <= y1:
+                continue
+            roi = img[y1:y2, x1:x2]
+            m = a[y1 - y0:y2 - y0, x1 - x0:x2 - x0]
+            roi[:] = (roi + (np.array(color, np.float32) - roi) * m).astype(np.uint8)
+        return img
+
+
+# ---------------------------------------------------------------- screen
+def _split(line):
+    label, sep, value = line.partition(": ")
+    return (label, value) if sep else (line, "")
+
+
+def _tag(img, txt, x, y, label, col):
+    """A colored pill with a white label whose bottom-left corner is at (x, y)."""
+    size, padx, h = 14, 10, 26
+    w = int(txt.width(label, "semibold", size, 0.02)) + 2 * padx
+    x = int(max(0, min(x, img.shape[1] - w)))
+    y = int(max(h, y))
+    rrect(img, x, y - h, w, h, 6, col)
+    txt.add(x + padx, y - h + 8, label, "semibold", size, C["text"], tracking=0.02)
+
+
+@lru_cache(maxsize=1)
+def _background():
+    """Page color plus the empty camera card. Copying this beats filling with a color tuple (~5 ms)."""
+    bg = np.empty((H, W, 3), np.uint8)
+    bg[...] = np.array(C["bg"], np.uint8)
+    rrect(bg, *VIDEO, RADIUS, C["surface"])
+    return bg
+
+
+def draw(frame, dets, state, counts, fps, canvas_size=(W, H), items=()):
+    canvas = _background().copy()
+    txt = Text()
+
+    # ---- camera card
+    vx, vy, vw, vh = VIDEO
+    fh, fw = frame.shape[:2]
+    s = min(vw / fw, vh / fh)
+    sw, sh = int(fw * s), int(fh * s)
+    ox, oy = vx + (vw - sw) // 2, vy + (vh - sh) // 2
+    vid = cv2.resize(frame, (sw, sh))
+
+    for it in items:                              # whole items, colored by their bin
+        x1, y1, x2, y2 = [int(v * s) for v in it["box"]]
+        unsure = it.get("src") == "UNSURE"
+        col = C["unsure"] if unsure else bin_color(it["bin"])
+        rrect(vid, x1, y1, x2 - x1, y2 - y1, 6, col, 3)
+    for d in dets:                                # BioTag stickers
+        x1, y1, x2, y2 = [int(v * s) for v in d["box"]]
+        col = bin_color(d["bin"]) if d.get("bin") else C["muted"]
+        rrect(vid, x1, y1, x2 - x1, y2 - y1, 4, col, 2)
+    canvas[oy:oy + sh, ox:ox + sw] = vid
+    round_corners(canvas, vx, vy, vw, vh, RADIUS, C["bg"])  # keep the card's corners round over the video
+
+    for it in items:
+        x1, y1 = it["box"][0] * s + ox, it["box"][1] * s + oy
+        unsure = it.get("src") == "UNSURE"
+        label = f"{it['bin'].upper()} {it['conf']:.0%}" + (" ?" if unsure else "")
+        _tag(canvas, txt, x1 - 1, y1 - 6, label, C["unsure"] if unsure else bin_color(it["bin"]))
+    for d in dets:
+        x1, y1 = d["box"][0] * s + ox, d["box"][1] * s + oy
+        label = f"TAG {d['bin'].upper()} {d['bin_conf']:.0%}" if d.get("bin") else f"TAG {d['conf']:.0%}"
+        _tag(canvas, txt, x1 - 1, y1 - 6, label, bin_color(d["bin"]) if d.get("bin") else C["border"])
+
+    # live chip, top-left of the camera card
+    fps_s = f"{fps:.1f} FPS"
+    cw = 12 + 8 + 8 + int(txt.width("LIVE", "semibold", 13, 0.06)) + 8 + int(txt.width(fps_s, "medium", 13)) + 12
+    cx, cy = vx + 16, vy + 16
+    roi = canvas[cy:cy + 28, cx:cx + cw]
+    chip = roi.copy()
+    rrect(chip, 0, 0, cw, 28, 14, C["bg"])
+    cv2.addWeighted(chip, 0.75, roi, 0.25, 0, dst=roi)
+    cv2.circle(canvas, (cx + 16, cy + 14), 4, C["live"], -1, cv2.LINE_AA)
+    txt.add(cx + 28, cy + 9, "LIVE", "semibold", 13, C["text"], tracking=0.06)
+    txt.add(cx + 28 + txt.width("LIVE", "semibold", 13, 0.06) + 8, cy + 9, fps_s, "medium", 13, C["muted"])
+
+    # ---- side panel
+    px, right = PANEL_X, PANEL_X + PANEL_W
+    y = PAD + 6
+    txt.add(px, y + 1, "BioTag", "bold", 20, C["text"])
+    txt.add(px + txt.width("BioTag ", "bold", 20), y + 1, "Smart Bin", "medium", 20, C["muted"])
+    y += 24 + 24
+
+    # result card
+    cur = state.get("banner_bin")
+    card_h = 176
+    if cur:
+        col = bin_color(cur)
+        rrect(canvas, px, y, PANEL_W, card_h, RADIUS, col)
+        over, big, big_size = "PUT IT IN", cur.upper(), 44
+        over_col, sub_col = _blend(col, C["text"], 0.8), _blend(col, C["text"], 0.85)
+    else:
+        rrect(canvas, px, y, PANEL_W, card_h, RADIUS, C["border"])
+        rrect(canvas, px + 1, y + 1, PANEL_W - 2, card_h - 2, RADIUS - 1, C["surface"])
+        over, big, big_size = "WAITING", "Ready", 40
+        over_col, sub_col = C["muted"], C["muted"]
+    sub = txt.fit(state.get("banner_sub", "Place an item under the camera"), "medium", 15, PANEL_W - 48)
+    # overline 12 + 6 + big (cap ~0.73em) + 6 + sub 15, centered in the card
+    big_cap = int(big_size * 0.73)
+    block = 9 + 14 + big_cap + 14 + 11
+    ty = y + (card_h - block) // 2
+    txt.add(px + 24, ty, over, "semibold", 12, over_col, tracking=0.10)
+    txt.add(px + 24, ty + 9 + 14, big, "bold", big_size, C["text"], tracking=0.02 if cur else -0.01)
+    txt.add(px + 24, ty + 9 + 14 + big_cap + 14, sub, "medium", 15, sub_col)
+    y += card_h + 24
+
+    # details
+    txt.add(px, y, "DETAILS", "semibold", 12, C["muted"], tracking=0.10)
+    y += 9 + 4
+    for line in state.get("info", [])[:6]:
+        label, value = _split(line)
+        txt.add(px, y + 11, label, "medium", 15, C["muted"])
+        if value:
+            lw = txt.width(label, "medium", 15)
+            txt.add(right, y + 11, txt.fit(value, "semibold", 15, PANEL_W - lw - 16), "semibold", 15, C["text"],
+                    align="right")
+        cv2.line(canvas, (px, y + 31), (right - 1, y + 31), C["border"], 1)
+        y += 32 + 4
+
+    # session counts, pinned to the bottom
+    rows_h = 3 * 30 + 2 * 2
+    y = H - PAD - 8 - rows_h - 10 - 8 - 10 - 9
+    total = sum(counts.get(b, 0) for b in BINS)
+    txt.add(px, y, "SORTED THIS SESSION", "semibold", 12, C["muted"], tracking=0.10)
+    txt.add(right, y, f"{total} TOTAL", "semibold", 12, C["muted"], align="right", tracking=0.10)
+    y += 9 + 10
+    rrect(canvas, px, y, PANEL_W, 8, 4, C["surface"])
+    if total:
+        shown = [b for b in BINS if counts.get(b, 0)]
+        avail = PANEL_W - 3 * (len(shown) - 1)
+        bar = np.empty((8, PANEL_W, 3), np.uint8)
+        bar[...] = np.array(C["surface"], np.uint8)   # the 3 px gaps show the track
+        x = 0
+        for i, b in enumerate(shown):
+            w = avail - x + 3 * i if i == len(shown) - 1 else round(avail * counts[b] / total)
+            bar[:, x:x + w] = bin_color(b)
+            x += w + 3
+        canvas[y:y + 8, px:right] = bar
+        round_corners(canvas, px, y, PANEL_W, 8, 4, C["bg"])
+    y += 8 + 10
+    for b in BINS:
+        cv2.circle(canvas, (px + 5, y + 15), 5, bin_color(b), -1, cv2.LINE_AA)
+        txt.add(px + 22, y + 9, b.capitalize(), "medium", 16, C["text"])
+        txt.add(right, y + 9, str(counts.get(b, 0)), "semibold", 16, C["text"], align="right")
+        y += 30 + 2
+
+    canvas = txt.render(canvas)
+    if canvas_size != (W, H):
+        canvas = cv2.resize(canvas, canvas_size, interpolation=cv2.INTER_AREA)
+    return canvas
