@@ -493,7 +493,7 @@ def main():
                                    "NO_TAG": "No tag found"}.get(src, src)
             banner_until = now + 2.0
             print(f"[sorted] {b:<9} via {src:<6} conf={conf:.2f} tag={cond}")
-        elif now > banner_until:
+        elif now > banner_until and armed:  # not armed = the sorted item is still there, keep showing its bin
             state.pop("banner_bin", None)
             state["banner_sub"] = "Place item under the camera"
 
