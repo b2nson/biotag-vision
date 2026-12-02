@@ -117,7 +117,7 @@ Funnel has to be turned on once in the Tailscale admin console. In public mode:
 - **Rate limits per visitor:** 10 scans a minute, 150 a day, 40 GreenPT lookups a day and 60 saved photos a day. There's also a cap of 400 GreenPT lookups a day for everyone combined, to control cost. Limits reset when the server restarts.
 - **Uploads:** JPEG only, up to 8 MB and 40 megapixels.
 - **Storage cap:** visitors' photos stop being saved once `data/real` reaches `--max-storage-gb` (default 5). Scanning still works.
-- **You are the admin:** the server prints an admin link (`/?admin=…`, key in `capture_app/.admin_key`). Open it once on each of your devices to get the full app: labeling, deleting, browsing photos, and no limits. Your devices stay signed in for 90 days. To replace the key and sign every device out, restart with `--new-admin-key`.
+- **You are the admin:** the server prints an admin link (`/?admin=…`, key in `capture_app/.admin_key`). Open it once on each of your devices to get the full app: labeling, deleting, browsing photos, and no limits. Your devices stay signed in for 90 days. Devices signed in before December 2026 still have the key itself in their cookie. The server still accepts that cookie and swaps it for the new one on the next visit. To replace the key and sign every device out, restart with `--new-admin-key`.
 
 GreenPT's bins can be wrong, so check the `source = greenpt` photos before training an item classifier on them.
 

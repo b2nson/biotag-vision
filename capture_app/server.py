@@ -624,6 +624,7 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     # ---- who is asking
+    _upgrade_cookie = False
     timeout = 30  # seconds a client may stay silent mid-request before the connection is closed
 
     def local(self):
@@ -652,7 +653,23 @@ class Handler(BaseHTTPRequestHandler):
         if not CFG["public"]:
             return True
         m = re.search(r"(?:^|;\s*)biotag_admin=([A-Za-z0-9_-]+)", self.headers.get("Cookie", ""))
-        return bool(m) and hmac.compare_digest(m.group(1), CFG["admin_cookie"])
+        if not m:
+            return False
+        if hmac.compare_digest(m.group(1).encode(), CFG["admin_cookie"].encode()):
+            return True
+        # Older servers stored the admin key itself in the cookie. Still accept it (only the current
+        # key, so --new-admin-key still signs those devices out) and swap in the new cookie.
+        if hmac.compare_digest(m.group(1).encode(), CFG["admin_key"].encode()):
+            if not self._upgrade_cookie:
+                print(f"  switched an older admin cookie to the new one  [{self.client_ip()}]")
+            self._upgrade_cookie = True
+            return True
+        return False
+
+    def admin_cookie_header(self):
+        secure = "; Secure" if (self.proxied() or isinstance(self.connection, ssl.SSLSocket)) else ""
+        return ("Set-Cookie", f"biotag_admin={CFG['admin_cookie']}; Path=/; Max-Age=7776000; "
+                              f"HttpOnly; SameSite=Strict{secure}")
 
     def same_origin(self):
         """False for a browser request sent by some other website (it sends Origin and it won't
@@ -679,6 +696,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", cache)
         for k, v in extra:
             self.send_header(k, v)
+        if self._upgrade_cookie and not any(k == "Set-Cookie" for k, _ in extra):
+            self.send_header(*self.admin_cookie_header())
         self.end_headers()
         self.wfile.write(body)
 
@@ -686,6 +705,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_body(json.dumps(obj).encode(), "application/json", code, extra=extra)
 
     def do_GET(self):
+        self._upgrade_cookie = False   # one handler serves every request on a kept-alive connection
         if self.refuse_internet():
             return
         u = urlparse(self.path)
@@ -695,9 +715,7 @@ class Handler(BaseHTTPRequestHandler):
                 ok = CFG["public"] and hmac.compare_digest(q["admin"].encode(), CFG["admin_key"].encode())
                 cookie = []
                 if ok:
-                    secure = "; Secure" if (self.proxied() or isinstance(self.connection, ssl.SSLSocket)) else ""
-                    cookie = [("Set-Cookie", f"biotag_admin={CFG['admin_cookie']}; Path=/; Max-Age=7776000; "
-                                             f"HttpOnly; SameSite=Strict{secure}")]
+                    cookie = [self.admin_cookie_header()]
                     print(f"  admin signed in from {self.client_ip()}")
                 self.send_body(b"", "text/plain", 302, extra=[("Location", "/"), *cookie])
                 return
@@ -752,6 +770,7 @@ class Handler(BaseHTTPRequestHandler):
         return gpt
 
     def do_POST(self):
+        self._upgrade_cookie = False
         u = urlparse(self.path)
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
         if self.refuse_internet():
