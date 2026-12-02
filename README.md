@@ -113,11 +113,13 @@ tailscale funnel 8000                             # prints a public https://….
 
 Funnel has to be turned on once in the Tailscale admin console. In public mode:
 
-- **Visitors can only scan.** A BioTag answer is shown and nothing is saved. For an item with no BioTag, GreenPT names the item and bin, and the photo is saved to `data/real/no_tag/<bin>/` with `source` set to `greenpt`. An unreadable sticker is saved to the test set for you to label. After a photo is saved, the visitor can box the item in it, once, for 15 minutes. Those rows have `box_found` set to `visitor` until you save the label yourself, so check them before training.
-- **Rate limits per visitor:** 10 scans a minute, 150 a day, 40 GreenPT lookups a day and 60 saved photos a day. There's also a cap of 400 GreenPT lookups a day for everyone combined, to control cost. Limits reset when the server restarts.
+- **Visitors get the full app for their own photos:** scan, Correct/Wrong, label, box, delete and History. They only see and change photos sent from the same browser (a random id in a cookie; clearing cookies loses that history). Others' photos can't be opened, edited or deleted. The `owner` column of `photos.csv` is a hash of that id, and is empty for your own photos.
+- **Visitors' labels count like yours.** They go into the test set and from there into training, and the Jetson uses test photos to decide whether to switch models. Check rows with an `owner` before training.
+- **What is saved:** for an item with no BioTag, GreenPT names the item and bin, and the photo goes to `data/real/no_tag/<bin>/` with `source` set to `greenpt`. Anything else that can't be read goes to the test set, unlabeled. The visitor can label, fix or delete it.
+- **Rate limits per visitor:** 10 scans a minute, 150 a day, 40 GreenPT lookups a day, 60 saved photos a day and 30 changes a minute. There's also a cap of 400 GreenPT lookups a day for everyone combined, to control cost. Limits reset when the server restarts.
 - **Uploads:** JPEG only, up to 8 MB and 40 megapixels.
 - **Storage cap:** visitors' photos stop being saved once `data/real` reaches `--max-storage-gb` (default 5). Scanning still works.
-- **You are the admin:** the server prints an admin link (`/?admin=…`, key in `capture_app/.admin_key`). Open it once on each of your devices to get the full app: labeling, deleting, browsing photos, and no limits. Your devices stay signed in for 90 days. Devices signed in before December 2026 still have the key itself in their cookie. The server still accepts that cookie and swaps it for the new one on the next visit. To replace the key and sign every device out, restart with `--new-admin-key`.
+- **You are the admin:** the server prints an admin link (`/?admin=…`, key in `capture_app/.admin_key`). Open it once on each of your devices to see and edit everyone's photos, with no limits. Your devices stay signed in for 90 days. Devices signed in before December 2026 still have the key itself in their cookie. The server still accepts that cookie and swaps it for the new one on the next visit. To replace the key and sign every device out, restart with `--new-admin-key`.
 
 GreenPT's bins can be wrong, so check the `source = greenpt` photos before training an item classifier on them.
 

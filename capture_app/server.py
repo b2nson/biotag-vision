@@ -20,8 +20,7 @@ never see these photos.
 
 On a No tag photo you can drag a box around each item. The boxes go to
 data/real/item_boxes/<photo>.txt ("0 x y w h" per item, class 0 = item), to train
-an item detector. In public mode a visitor can box the item in the photo they
-just sent; those rows have box_found "visitor" until you save the label yourself.
+an item detector.
 
 Every saved photo gets a row in data/real/photos.csv (bin, condition, item,
 what the model predicted, and whether it came from a Correct tap). Photos you
@@ -39,13 +38,12 @@ capture_app/.greenpt_key), the photo is sent to a GreenPT vision model, which
 names the item and its bin. You see that as a suggestion when labeling.
 
 Public mode (--public), for sharing the app with anyone, e.g. through
-`tailscale funnel`: visitors can only scan. A sticker answer is shown and
-nothing is saved. An item with no sticker is identified by GreenPT and the
-photo is saved to data/real/no_tag/<bin>/ (source "greenpt") to grow the
-dataset. An unsure sticker is saved to the test set for you to label. Visitors
-are rate limited, public saving stops at --max-storage-gb, and labeling,
-deleting and browsing photos need the admin link printed at startup
-(key in capture_app/.admin_key).
+`tailscale funnel`: visitors get the same app as the admin (scan, Correct/Wrong,
+label, box, delete, History), but only for the photos they sent from that
+browser (a random id in a cookie; photos.csv keeps its hash in "owner").
+Visitors are rate limited and public saving stops at --max-storage-gb. The
+admin link printed at startup (key in capture_app/.admin_key) shows everyone's
+photos and has no limits.
 
 Options:
   --port 8000         port to listen on
@@ -65,6 +63,7 @@ Tailscale Funnel or Cloudflare (i.e. from the internet) are refused unless
 import argparse
 import base64
 import csv
+import hashlib
 import hmac
 import json
 import math
@@ -97,7 +96,8 @@ REAL = Path(os.environ.get("BIOTAG_REAL_DIR") or ROOT / "data" / "real")  # over
 CSV_PATH = REAL / "photos.csv"
 CERT_DIR = HERE / ".cert"
 CSV_FIELDS = ["file", "split", "bin", "condition", "item", "taken_at", "box_found",
-              "det_conf", "det_class", "pred_bin", "pred_src", "pred_conf", "source"]
+              "det_conf", "det_class", "pred_bin", "pred_src", "pred_conf", "source",
+              "owner"]  # owner: which public visitor sent it (hash of their cookie), empty for the admin
 
 BINS = ["recycle", "compost", "landfill"]
 CONDITIONS = ["biotag_clean", "biotag_occluded", "biotag_stained", "biotag_damaged"]  # same order as train_detector.py
@@ -120,7 +120,7 @@ LIMITS = {
     "save_day": (60, 86400),         # photos saved per visitor per day
     "auto_min": (75, 60),            # automatic live-camera scans per visitor per minute (about 1 a second)
     "auto_day": (6000, 86400),       # automatic scans per visitor per day
-    "box_min": (10, 60),             # item boxes sent per visitor per minute
+    "edit_min": (30, 60),            # labels, deletes and Correct/Wrong taps per visitor per minute
 }
 
 pipe = None     # Pipeline, set in main()
@@ -177,7 +177,7 @@ def limit(ip, *names):
                                "save_day": "Daily photo limit reached.",
                                "auto_min": "Auto-detect paused for a moment.",
                                "auto_day": "Auto-detect is off for today.",
-                               "box_min": "Too many boxes. Wait a moment."}[n], wait)
+                               "edit_min": "Too many changes. Wait a moment."}[n], wait)
     for n, k in keys:
         limiter.check(k, *LIMITS[n])
 
@@ -375,11 +375,13 @@ def check_name(split, name):
 
 def pred_fields(pred: dict) -> dict:
     return {"det_conf": f"{pred.get('det_conf', 0):.2f}" if pred.get("box") else "",
-            "det_class": pred.get("det_class", ""), "pred_bin": pred.get("bin") or "",
-            "pred_src": pred.get("src", ""), "pred_conf": f"{pred.get('bin_conf', 0):.2f}" if pred.get("bin") else ""}
+            "det_class": pred.get("det_class") if pred.get("det_class") in CONDITIONS else "",
+            "pred_bin": pred.get("bin") if pred.get("bin") in BINS else "",
+            "pred_src": pred.get("src") if pred.get("src") in ("TAG", "AI", "UNSURE", "NO_TAG", "GREENPT") else "",
+            "pred_conf": f"{pred.get('bin_conf', 0):.2f}" if pred.get("bin") else ""}
 
 
-def save_confirmed(data: bytes, pred: dict) -> dict:
+def save_confirmed(data: bytes, pred: dict, owner="") -> dict:
     """A confident answer the user confirmed: save the photo with the detector's box as its label."""
     if not data.startswith(b"\xff\xd8"):
         raise ValueError("expected a JPEG")
@@ -400,12 +402,12 @@ def save_confirmed(data: bytes, pred: dict) -> dict:
         (img_dir / name).write_bytes(data)
         row = {"file": name, "split": "test", "bin": bin_, "condition": cond, "item": "item",
                "taken_at": stamp.isoformat(timespec="seconds"), "box_found": "yes", **pred_fields(pred),
-               "source": "confirmed"}
+               "source": "confirmed", "owner": owner}
         write_rows(read_rows() + [row])
     return row
 
 
-def save_pending(data: bytes, pred: dict | None) -> dict:
+def save_pending(data: bytes, pred: dict | None, owner="") -> dict:
     """Save a photo into the test set right away; it is labeled afterwards."""
     if not data.startswith(b"\xff\xd8"):
         raise ValueError("expected a JPEG")
@@ -417,13 +419,13 @@ def save_pending(data: bytes, pred: dict | None) -> dict:
     pred = pred or {}
     row = {"file": name, "split": "test", "bin": "unlabeled", "condition": "", "item": "",
            "taken_at": stamp.isoformat(timespec="seconds"), "box_found": "no", **pred_fields(pred),
-           "source": "pending"}
+           "source": "pending", "owner": owner}
     with file_lock:
         write_rows(read_rows() + [row])
     return row
 
 
-def save_greenpt(data: bytes, gpt: dict, pred: dict) -> dict:
+def save_greenpt(data: bytes, gpt: dict, pred: dict, owner="") -> dict:
     """An item with no sticker that GreenPT identified: keep it in data/real/no_tag/<bin>/."""
     if not data.startswith(b"\xff\xd8"):
         raise ValueError("expected a JPEG")
@@ -437,7 +439,7 @@ def save_greenpt(data: bytes, gpt: dict, pred: dict) -> dict:
         row = {"file": name, "split": NO_TAG, "bin": bin_, "condition": NO_TAG, "item": slug(gpt.get("item", "")),
                "taken_at": stamp.isoformat(timespec="seconds"), "box_found": "no", **pred_fields(pred),
                "pred_bin": bin_, "pred_src": "GREENPT", "pred_conf": f"{gpt['confidence']:.2f}",
-               "source": "greenpt"}
+               "source": "greenpt", "owner": owner}
         write_rows(read_rows() + [row])
     return row
 
@@ -482,36 +484,11 @@ def read_item_boxes(name):
         return []
 
 
-box_tokens = {}   # token -> (photo name, expiry): lets a visitor box the one photo they just sent
-BOX_TOKEN_SECONDS = 15 * 60
-
-
-def new_box_token(name):
-    now = time.time()
+def owns(owner, split, name):
+    """True if this visitor sent the photo."""
     with file_lock:
-        for t in [t for t, (_, end) in box_tokens.items() if end < now]:
-            del box_tokens[t]
-        token = secrets.token_urlsafe(16)
-        box_tokens[token] = (name, now + BOX_TOKEN_SECONDS)
-    return token
-
-
-def visitor_boxes(token, boxes):
-    """A visitor's boxes for their own photo. The token works once."""
-    boxes = clean_boxes(boxes)
-    if not boxes:
-        raise ValueError("draw a box first")
-    with file_lock:
-        name, end = box_tokens.get(token, ("", 0))
-        rows = read_rows()
-        row = next((r for r in rows if r["file"] == name and r["split"] == NO_TAG), None)
-        if row is None or end < time.time() or row["box_found"] == "yes":   # "yes" = already labeled by the admin
-            raise ValueError("this photo can't be boxed any more")
-        del box_tokens[token]
-        write_item_boxes(name, boxes)
-        row["box_found"] = "visitor"
-        write_rows(rows)
-    return {"file": name, "boxes": len(boxes)}
+        return bool(owner) and any(r["file"] == name and r["split"] == split and r.get("owner") == owner
+                                   for r in read_rows())
 
 
 def label_photo(split, name, bin_, cond, item, box, item_boxes=None):
@@ -598,19 +575,21 @@ def delete_photo(split, name):
         write_rows([r for r in read_rows() if not (r["file"] == name and r["split"] == split)])
 
 
-def stats(admin=True):
+def stats(admin=True, owner=""):
+    """Counts for the page: all photos for the admin, a visitor's own photos otherwise."""
     rows = read_rows()
+    collected = sum(r["bin"] in BINS for r in rows)
+    if not admin:
+        rows = [r for r in rows if owner and r.get("owner") == owner]
     counts = {b: 0 for b in BINS}
     for r in rows:
         if r["split"] in ("test", "train", "val") and r["bin"] in counts:
             counts[r["bin"]] += 1
     no_tag = {b: sum(r["split"] == NO_TAG and r["bin"] == b for r in rows) for b in BINS}
-    if not admin:
-        return {"collected": sum(no_tag.values()) + sum(counts.values())}
-    return {"counts": counts,
-            "storage_mb": round(storage_used() / 1024 ** 2), "storage_cap_mb": round(CFG["max_storage"] / 1024 ** 2),
+    extra = {"detected": detected, "storage_mb": round(storage_used() / 1024 ** 2),
+             "storage_cap_mb": round(CFG["max_storage"] / 1024 ** 2)} if admin else {"collected": collected}
+    return {**extra, "counts": counts,
             "greenpt_saved": sum(r.get("source") == "greenpt" for r in rows),
-            "detected": detected,
             "no_tag": no_tag,
             "training": sum(r["split"] in ("train", "val") for r in rows),
             "item_boxed": sum(r["split"] == NO_TAG and r.get("box_found") in ("yes", "visitor") for r in rows),
@@ -671,6 +650,15 @@ class Handler(BaseHTTPRequestHandler):
         return ("Set-Cookie", f"biotag_admin={CFG['admin_cookie']}; Path=/; Max-Age=7776000; "
                               f"HttpOnly; SameSite=Strict{secure}")
 
+    def visitor_id(self):
+        m = re.search(r"(?:^|;\s*)biotag_visitor=([A-Za-z0-9_-]{22,64})(?:;|$)", self.headers.get("Cookie", ""))
+        return m.group(1) if m else ""
+
+    def owner(self):
+        """Who a public visitor is in photos.csv: a hash, so the file can't be used to pose as them."""
+        v = self.visitor_id()
+        return hashlib.sha256(v.encode()).hexdigest()[:32] if v else ""
+
     def same_origin(self):
         """False for a browser request sent by some other website (it sends Origin and it won't
         match). Stops a page you visit from deleting or uploading photos in the no-sign-in mode."""
@@ -719,15 +707,22 @@ class Handler(BaseHTTPRequestHandler):
                     print(f"  admin signed in from {self.client_ip()}")
                 self.send_body(b"", "text/plain", 302, extra=[("Location", "/"), *cookie])
                 return
-            self.send_body((HERE / "index.html").read_bytes(), "text/html; charset=utf-8", cache="no-store")
+            extra = []
+            if CFG["public"] and not self.visitor_id():  # remembers this browser, for its own History
+                secure = "; Secure" if (self.proxied() or isinstance(self.connection, ssl.SSLSocket)) else ""
+                extra = [("Set-Cookie", f"biotag_visitor={secrets.token_urlsafe(24)}; Path=/; Max-Age=31536000; "
+                                        f"HttpOnly; SameSite=Lax{secure}")]
+            self.send_body((HERE / "index.html").read_bytes(), "text/html; charset=utf-8", cache="no-store", extra=extra)
         elif u.path in ("/links", "/links/"):  # the Instagram link-in-bio page
             self.send_body((HERE / "links.html").read_bytes(), "text/html; charset=utf-8", cache="public, max-age=300")
         elif u.path == "/api/config":
             self.send_json({"admin": self.is_admin(), "public": CFG["public"], "greenpt": greenpt is not None})
         elif u.path == "/api/stats":
-            self.send_json(stats(self.is_admin()))
-        elif u.path == "/api/history" and self.is_admin():  # every saved photo, newest first
-            rows = sorted(read_rows(), key=lambda r: r.get("taken_at") or "", reverse=True)
+            self.send_json(stats(self.is_admin(), self.owner()))
+        elif u.path == "/api/history":  # saved photos, newest first: all of them, or a visitor's own
+            admin, owner = self.is_admin(), self.owner()
+            rows = sorted((r for r in read_rows() if admin or (owner and r.get("owner") == owner)),
+                          key=lambda r: r.get("taken_at") or "", reverse=True)
             for r in rows:  # the saved sticker box, so editing a label keeps it
                 lbl = REAL / "labels" / "test" / (r["file"][:-4] + ".txt")
                 if r["split"] == "test" and lbl.exists():
@@ -738,12 +733,14 @@ class Handler(BaseHTTPRequestHandler):
                 if r["split"] == NO_TAG:
                     r["item_boxes"] = read_item_boxes(r["file"])
             self.send_json(rows)
-        elif u.path.startswith("/photos/") and self.is_admin():
+        elif u.path.startswith("/photos/"):
             parts = u.path.split("/")
             try:
                 if parts[2] not in ("train", "val"):  # scripts/prepare_real.py moves photos there
                     check_name(parts[2], parts[3])
                 elif not NAME_RE.fullmatch(parts[3]):
+                    raise ValueError
+                if not self.is_admin() and not owns(self.owner(), parts[2], parts[3]):
                     raise ValueError
                 p = photo_path(parts[2], parts[3])
                 if not p.exists():
@@ -780,25 +777,36 @@ class Handler(BaseHTTPRequestHandler):
             return
         admin, ip = self.is_admin(), self.client_ip()
         try:
-            if not admin and u.path not in ("/api/detect", "/api/itembox"):
-                self.send_json({"error": "only the admin can do that"}, 403)
-                return
+            owner = "" if admin else self.owner()
+            if not admin and u.path != "/api/detect":
+                if u.path in ("/api/label", "/api/delete") and not owns(owner, q.get("split", ""), q.get("file", "")):
+                    self.send_json({"error": "you can only change photos you sent from this browser"}, 403)
+                    return
+                if not owner:
+                    self.send_json({"error": "turn on cookies to save photos"}, 403)
+                    return
             n = int(self.headers.get("Content-Length", 0))
             if n < 0:  # read(-1) would read until the client hangs up, with no size limit
                 raise ValueError("bad Content-Length")
-            if u.path == "/api/itembox" and n > 4096:
-                raise ValueError("too many boxes")
+            if not admin and u.path in ("/api/label", "/api/delete") and n > 16384:
+                raise ValueError("request too large")
             if n > (MAX_UPLOAD if admin else PUBLIC_MAX_UPLOAD):
                 raise ValueError("photo too large")
             # auto=1: a live-camera frame sent every second or so. It only answers when the models are
             # sure; it never asks GreenPT or saves anything, so it costs nothing beyond the Jetson's time.
             auto = u.path == "/api/detect" and q.get("auto") == "1"
             if not admin:
-                limit(ip, *(("auto_min", "auto_day") if auto else ("box_min",) if u.path == "/api/itembox"
-                            else ("detect_min", "detect_day")))
+                limit(ip, *(("auto_min", "auto_day") if auto else ("detect_min", "detect_day")
+                            if u.path == "/api/detect" else ("edit_min",)))
             data = self.rfile.read(n) if n else b""
             if u.path in PHOTO_PATHS:
                 data = clean_photo(data)
+
+            if not admin and u.path in ("/api/confirm", "/api/pending"):
+                if storage_full(len(data)):
+                    raise ValueError("photo storage is full")
+                limit(ip, "save_day")
+                note_saved(len(data))
 
             if u.path == "/api/detect":
                 pred = pipe.run(data)
@@ -823,17 +831,17 @@ class Handler(BaseHTTPRequestHandler):
                     pred["saved"] = save_pending(data, pred)
                     print(f"  not sure ({pred['src']}) -> saved test/{pred['saved']['file']}")
                 else:
-                    pred["saved"] = None
-                    pred["save_note"], pred["box_token"] = self.public_save(data, pred, gpt, ip)
+                    pred["save_note"], row = self.public_save(data, pred, gpt, ip, owner)
+                    pred["saved"] = row if owner else None  # no cookie: can't be edited later
                 self.send_json(pred)
             elif u.path == "/api/confirm":  # a confident answer was right: keep it as a labeled photo
                 pred = json.loads(q.get("pred", "{}") or "{}")
-                row = save_confirmed(data, pred if isinstance(pred, dict) else {})
+                row = save_confirmed(data, pred if isinstance(pred, dict) else {}, owner)
                 print(f"  confirmed -> saved test/{row['file']} ({row['bin']}, {row['condition']})")
                 self.send_json(row)
             elif u.path == "/api/pending":  # a confident answer was wrong
                 pred = json.loads(q.get("pred", "{}") or "{}")
-                row = save_pending(data, pred if isinstance(pred, dict) else {})
+                row = save_pending(data, pred if isinstance(pred, dict) else {}, owner)
                 print(f"  marked wrong -> saved test/{row['file']}")
                 self.send_json(row)
             elif u.path == "/api/label":
@@ -843,13 +851,6 @@ class Handler(BaseHTTPRequestHandler):
                 where = {"test": "test", NO_TAG: f"no_tag/{row['bin']}"}.get(row["split"], "needs_box (no box)")
                 print(f"  labeled {row['file']}: {row['bin']} / {row['condition']} -> {where}")
                 self.send_json(row)
-            elif u.path == "/api/itembox":  # a visitor boxed the item in the photo they just sent
-                body = json.loads(data or b"{}")
-                if not isinstance(body, dict):
-                    raise ValueError("bad boxes")
-                out = visitor_boxes(str(body.get("token", "")), body.get("boxes"))
-                print(f"  visitor boxed {out['boxes']} item(s) in {out['file']}  [{ip}]")
-                self.send_json({"ok": True, "boxes": out["boxes"]})
             elif u.path == "/api/delete":
                 delete_photo(q.get("split", ""), q.get("file", ""))
                 print(f"  deleted {q.get('split')}/{q.get('file')}")
@@ -864,11 +865,9 @@ class Handler(BaseHTTPRequestHandler):
             print(f"  error: {e!r}")
             self.send_json({"error": "server error"} if not admin else {"error": f"server error: {e}"}, 500)
 
-    def public_save(self, data, pred, gpt, ip):
-        """Keep a visitor's photo for the dataset when it's useful. Returns (a short note for the page,
-        a token to box the item, or None)."""
-        token = None
-        if pred["src"] == "NO_TAG" and gpt is None:
+    def public_save(self, data, pred, gpt, ip, owner):
+        """Keep a visitor's photo. Returns (a short note for the page, its photos.csv row or None)."""
+        if pred["src"] == "NO_TAG" and gpt is None and not owner:
             return "not saved: no sticker and no AI answer", None
         if storage_full(len(data)):
             return "not saved: photo storage is full", None
@@ -876,16 +875,14 @@ class Handler(BaseHTTPRequestHandler):
             limit(ip, "save_day")
         except RateLimited:
             return "not saved: daily photo limit reached", None
-        if pred["src"] == "NO_TAG":
-            row = save_greenpt(data, gpt, pred)
-            token = new_box_token(row["file"])
-            print(f"  visitor photo -> no_tag/{row['bin']}/{row['file']} (GreenPT)  [{ip}]")
-        else:  # a sticker the models couldn't read: the admin labels it later
+        if pred["src"] == "NO_TAG" and gpt:
+            row = save_greenpt(data, gpt, pred, owner)
+        else:  # nobody could tell: the visitor or the admin labels it
             row = save_pending(data, {**pred, **({"bin": gpt["bin"], "src": "GREENPT", "bin_conf": gpt["confidence"]}
-                                                 if gpt else {})})
-            print(f"  visitor photo -> test/{row['file']} (needs a label)  [{ip}]")
+                                                 if gpt else {})}, owner)
+        print(f"  visitor photo -> {row['split']}/{row['file']}  [{ip}]")
         note_saved(len(data))
-        return "saved", token
+        return "saved", row
 
 
 def lan_ips():
@@ -959,7 +956,7 @@ def main():
     ap.add_argument("--cls", default=model_path("biotag_cls"))
     ap.add_argument("--det-conf", type=float, default=0.40, help="same as run_bin.py")
     ap.add_argument("--cls-conf", type=float, default=0.65, help="below this the answer counts as unsure")
-    ap.add_argument("--public", action="store_true", help="visitors can only scan; admin link needed for the rest")
+    ap.add_argument("--public", action="store_true", help="visitors see and edit only their own photos; the admin link shows all")
     ap.add_argument("--max-storage-gb", type=float, default=5.0, help="stop saving visitors' photos past this")
     ap.add_argument("--greenpt-model", default="glm-5.3-flash", help="GreenPT vision model")
     ap.add_argument("--new-admin-key", action="store_true", help="replace the admin key (signs out all devices)")
@@ -986,7 +983,7 @@ def main():
         CFG["admin_key"] = ADMIN_KEY_FILE.read_text().strip()
         # The cookie holds a value derived from the key, not the key itself.
         CFG["admin_cookie"] = hmac.new(CFG["admin_key"].encode(), b"biotag admin cookie", "sha256").hexdigest()
-        print(f"PUBLIC MODE: visitors can only scan; {LIMITS['detect_min'][0]} scans/min and "
+        print(f"PUBLIC MODE: visitors see only their own photos; {LIMITS['detect_min'][0]} scans/min and "
               f"{LIMITS['detect_day'][0]}/day each; saving stops at {args.max_storage_gb:g} GB "
               f"(now {storage_used(True) / 1024 ** 3:.2f} GB)")
 
