@@ -356,7 +356,8 @@ def main():
     ap.add_argument("--item", default=None,
                     help="item classifier for items with no BioTag (default: biotag_item next to --cls, if it exists)")
     ap.add_argument("--no-item", action="store_true", help="never use the item classifier")
-    ap.add_argument("--item-conf", type=float, default=0.70, help="item classifier confidence needed to sort")
+    ap.add_argument("--item-conf", type=float, default=0.85,
+                    help="item classifier confidence needed to sort; below it a clearly present item counts as unsure -> landfill")
     ap.add_argument("--item-empty", type=float, default=0.50,
                     help="item classifier: 'empty' at or above this = nothing there")
     ap.add_argument("--item-boxes", default=None, metavar="MODEL",
