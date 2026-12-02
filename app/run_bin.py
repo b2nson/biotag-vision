@@ -25,6 +25,7 @@ Test on a laptop with the .pt files and a video/image instead of a camera:
   python app/run_bin.py --det models/biotag_det.pt --cls models/biotag_cls.pt --source test.mp4
 The item classifier (models/biotag_item.*, scripts/train_items.py) is picked up
 automatically when it sits next to --cls with the same file type; --no-item turns it off.
+--item-boxes yolo26s.pt draws a box around each item (with or without a BioTag) and picks a bin per box.
 Keys: q / Esc quit, r reset counters, f toggle fullscreen.
 """
 import argparse
@@ -54,6 +55,9 @@ BIN_BYTES = {"recycle": b"R", "compost": b"C", "landfill": b"T"}
 RCYCL_CODES = Path(__file__).resolve().parents[1] / "jetson" / "biotag" / "rcycl_codes.json"
 LETTER_TO_BIN = {"R": "recycle", "C": "compost", "L": "landfill"}
 BIN_TO_LETTER = {v: k for k, v in LETTER_TO_BIN.items()}
+# --item-boxes with a stock COCO detector: the classes that can be trash. Furniture, people, screens etc. are ignored.
+TRASH_LIKE = {"bottle", "wine glass", "cup", "fork", "knife", "spoon", "bowl", "banana", "apple", "sandwich", "orange",
+              "broccoli", "carrot", "hot dog", "pizza", "donut", "cake", "book", "vase", "scissors", "toothbrush"}
 
 
 def make_servo(args):
@@ -254,11 +258,16 @@ def load_item_model(args):
     return model
 
 
+def item_probs(item, img, args):
+    """(bin -> probability, probability of "empty") from the item classifier."""
+    p = item.predict(img, imgsz=args.cls_imgsz, verbose=False)[0].probs
+    probs = {item.names[i]: float(v) for i, v in enumerate(p.data.tolist())}
+    return probs, probs.pop("empty", 0.0)
+
+
 def item_decision(item, frame, args):
     """Whole-frame guess for an item with no BioTag. None = nothing there (or not sure anything is)."""
-    p = item.predict(frame, imgsz=args.cls_imgsz, verbose=False)[0].probs
-    probs = {item.names[i]: float(v) for i, v in enumerate(p.data.tolist())}
-    empty = probs.pop("empty", 0.0)
+    probs, empty = item_probs(item, frame, args)
     if empty >= args.item_empty or not probs:
         return None
     b, conf = max(probs.items(), key=lambda kv: kv[1])
@@ -270,8 +279,66 @@ def item_decision(item, frame, args):
     return None
 
 
+def load_item_boxes(args, item):
+    """(detector, class ids to keep) for --item-boxes, or (None, None)."""
+    if not args.item_boxes:
+        return None, None
+    if item is None:
+        print("[boxes] --item-boxes needs the item classifier; no item boxes")
+        return None, None
+    if not Path(args.item_boxes).exists():
+        raise SystemExit(f"--item-boxes {args.item_boxes} not found")
+    model = YOLO(args.item_boxes, task="detect")
+    keep = [i for i, n in model.names.items() if n in TRASH_LIKE] or None   # None = our own model: every class is an item
+    print(f"[boxes] {args.item_boxes}: {'all classes' if keep is None else f'{len(keep)} trash-like classes'}")
+    return model, keep
+
+
+def find_items(model, keep, item, frame, tags, args):
+    """One dict per item in view: box, bin, conf, src. A BioTag inside the box decides that item's bin.
+
+    The item classifier learned from whole frames, so a lone item is judged by the whole frame (same answer
+    as without boxes) and several items by wide crops: tight crops were right far less often.
+    """
+    r = model.predict(frame, imgsz=args.det_imgsz, conf=args.item_box_conf, classes=keep, agnostic_nms=True, verbose=False)[0]
+    H, W = frame.shape[:2]
+    out = []
+    boxes = r.boxes.xyxy.tolist()
+    for x1, y1, x2, y2 in boxes:
+        it = {"box": [x1, y1, x2, y2]}
+        tag = next((t for t in tags if t.get("bin") and x1 <= (t["box"][0] + t["box"][2]) / 2 <= x2
+                    and y1 <= (t["box"][1] + t["box"][3]) / 2 <= y2), None)
+        if tag:
+            it.update(bin=tag["bin"], conf=tag["bin_conf"], src=tag["src"])
+        elif len(boxes) == 1 and not tags:
+            d = item_decision(item, frame, args)
+            if d is None:                  # the classifier sees an empty bin: leave the box out
+                continue
+            it.update(bin=d[0], conf=d[2], src=d[1])
+        else:
+            pad = 0.7 * max(x2 - x1, y2 - y1)
+            crop = frame[max(0, int(y1 - pad)):min(H, int(y2 + pad)), max(0, int(x1 - pad)):min(W, int(x2 + pad))]
+            probs, empty = item_probs(item, crop, args)
+            b, conf = max(probs.items(), key=lambda kv: kv[1])
+            conf = conf / max(1e-6, 1.0 - empty)
+            it.update(bin=b, conf=conf, src="ITEM") if conf >= args.item_conf else it.update(bin="landfill", conf=conf, src="UNSURE")
+        out.append(it)
+    return out
+
+
+def boxed_decision(items, tag_decision):
+    """(decision, mixed). Sort only if everything in view goes in the same bin; mixed = it doesn't."""
+    bins = {i["bin"] for i in items} | ({tag_decision[0]} if tag_decision else set())
+    if len(bins) > 1:
+        return None, True
+    if tag_decision:
+        return tag_decision, False
+    it = min(items, key=lambda i: i["conf"])      # the least certain item
+    return (it["bin"], it["src"], it["conf"], "no_tag", 0.0, ""), False
+
+
 # ------------------------------------------------------------------ screen
-def draw(frame, dets, state, counts, fps, canvas_size=(1280, 720)):
+def draw(frame, dets, state, counts, fps, canvas_size=(1280, 720), items=()):
     W, H = canvas_size
     panel_w = 340
     vid_w = W - panel_w
@@ -282,6 +349,15 @@ def draw(frame, dets, state, counts, fps, canvas_size=(1280, 720)):
     s = min(vid_w / fw, H / fh)
     vw, vh = int(fw * s), int(fh * s)
     vid = cv2.resize(frame, (vw, vh))
+    for it in items:
+        x1, y1, x2, y2 = [int(v * s) for v in it["box"]]
+        col = bin_color(it["bin"])
+        cv2.rectangle(vid, (x1, y1), (x2, y2), col, 3)
+        label = f"{it['bin'].upper()} {it['conf']:.0%}" + (" ?" if it["src"] == "UNSURE" else "")
+        (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.6, 2)
+        tx, ty = max(0, min(x1, vw - tw - 8)), max(th + 8, y1)   # keep the label on screen
+        cv2.rectangle(vid, (tx, ty - th - 8), (tx + tw + 8, ty), col, -1)
+        cv2.putText(vid, label, (tx + 4, ty - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
     for d in dets:
         x1, y1, x2, y2 = [int(v * s) for v in d["box"]]
         col = bin_color(d.get("bin", "landfill"))
@@ -349,6 +425,10 @@ def main():
     ap.add_argument("--item-conf", type=float, default=0.70, help="item classifier confidence needed to sort")
     ap.add_argument("--item-empty", type=float, default=0.50,
                     help="item classifier: 'empty' at or above this = nothing there")
+    ap.add_argument("--item-boxes", default=None, metavar="MODEL",
+                    help="also box each item with this detector (yolo26s.pt / .engine, or our own) and pick a bin per box; "
+                         "sorts only when everything in view goes in the same bin")
+    ap.add_argument("--item-box-conf", type=float, default=0.40, help="--item-boxes: confidence needed to box an item")
     ap.add_argument("--stable", type=int, default=5, help="frames a decision must hold before sorting")
     ap.add_argument("--no-decode", action="store_true", help="skip QR decoding, always use the classifier")
     ap.add_argument("--serial", default=None, help="ESP32 port, e.g. /dev/ttyUSB0 or /dev/ttyACM0")
@@ -369,6 +449,7 @@ def main():
     cls = YOLO(args.cls, task="classify")
     codes = load_rcycl_codes(args.codes)
     item = load_item_model(args)
+    box_model, box_keep = load_item_boxes(args, item)
     qr = cv2.QRCodeDetector()
     ser = Serial(args.serial, args.baud)
     lid = make_servo(args) if args.servo else None
@@ -446,7 +527,12 @@ def main():
                 else:
                     d.update(bin="landfill", src="UNSURE", bin_conf=conf, payload="")
             decision = (d["bin"], d["src"], d["bin_conf"], d["cond"], d["conf"], d.get("payload", ""))
-        elif item is not None:
+        items, mixed = [], False
+        if box_model is not None:
+            items = find_items(box_model, box_keep, item, frame, dets[:1], args)
+            if items:
+                decision, mixed = boxed_decision(items, decision)
+        if not dets and not items and item is not None:   # nothing boxed: judge the whole frame
             decision = item_decision(item, frame, args)
 
         # ---- decide when to actually sort
@@ -471,6 +557,9 @@ def main():
                 history.append(decision[0])
                 if armed and len(history) == args.stable and len(set(history)) == 1:
                     commit, armed = decision, False
+            elif mixed:                    # items for different bins: not empty, but nothing to sort yet
+                empty_frames = 0
+                history.clear()
             else:
                 empty_frames += 1
                 history.clear()
@@ -504,6 +593,8 @@ def main():
             else:
                 state["info"] = [f"Tag found: {dconf:.0%}", f"Condition: {cond}", f"Read by: {src}",
                                  f"Bin guess: {b} ({conf:.0%})"] + ([f"Code: {payload[:24]}"] if payload else [])
+        elif mixed:
+            state["info"] = ["Items for different bins", "One at a time, please"]
         else:
             state["info"] = ["No BioTag in view"]
 
@@ -512,7 +603,7 @@ def main():
         fps = 0.9 * fps + 0.1 * (1.0 / max(dt, 1e-6)) if fps else 1.0 / max(dt, 1e-6)
 
         if not args.no_display:
-            cv2.imshow(win, draw(frame, dets[:3], state, counts, fps))
+            cv2.imshow(win, draw(frame, dets[:3], state, counts, fps, items=items))
             # GTK builds (JetPack's OpenCV) drop the request while the window is still being mapped, and
             # GNOME maximizes it instead when the bin starts with the desktop. About once a second, check
             # where the window really is: full screen sits at the top-left corner; if not, ask again.

@@ -216,6 +216,10 @@
   <div id="sure" hidden>
     <div class="verdict" id="sureBox"><div class="big" id="sureBin"></div><div class="sub" id="sureSub"></div></div>
     <div class="savenote" id="saveNote" hidden></div>
+    <div id="visBox" hidden>
+      <div class="boxrow" style="margin-top:10px"><span id="visBoxText"></span><button class="ghost" id="visUndo">Undo</button></div>
+      <button class="primary again" id="visSave" disabled>Save box</button>
+    </div>
     <div class="two" id="judge">
       <button class="ghost" id="right">Correct</button>
       <button class="ghost danger" id="wrong">Wrong</button>
@@ -243,7 +247,7 @@
       <button data-v="biotag_occluded">Occluded<small>partly covered</small></button>
       <button data-v="biotag_stained">Stained<small>food, liquid, dirt</small></button>
       <button data-v="biotag_damaged">Damaged<small>torn, crumpled, peeled</small></button>
-      <button data-v="no_tag" class="wide">No tag<small>item has no sticker: saved for the item model</small></button>
+      <button data-v="no_tag" class="wide">No tag<small>item has no sticker: box the item to help train item detection</small></button>
     </div>
 
     <div class="label">Item (optional)</div>
@@ -254,7 +258,7 @@
       <option value="chip bag"><option value="foam"><option value="paper bag"><option value="food scraps">
     </datalist>
 
-    <div class="label">Sticker box</div>
+    <div class="label" id="boxLabel">Sticker box</div>
     <div class="boxrow"><span id="boxText"></span><button class="ghost" id="clearBox">Clear</button></div>
     <div class="guess" id="guess"></div>
     <div class="gpt" id="gptHint" hidden></div>
@@ -312,6 +316,7 @@ function show(mode) {  // camera | sure | label | history
   $("video").hidden = !cam; $("guide").hidden = !cam || !stream; $("camActions").hidden = !cam;
   $("shot").hidden = cam; $("sure").hidden = mode !== "sure"; $("labelForm").hidden = mode !== "label";
   $("shot").classList.toggle("drawing", mode === "label");
+  $("visBox").hidden = true;
   $("nocam").hidden = !cam || !!stream;
   $("autoBtn").hidden = !cam || !stream;
   $("pubNote").hidden = ADMIN || !cam;
@@ -361,8 +366,8 @@ function paint() {
   p.width = c.width; p.height = c.height;
   const g = p.getContext("2d");
   g.drawImage(c, 0, 0);
-  const b = current.box;
-  if (b) {
+  const items = boxingItems();
+  for (const b of items ? [...current.itemBoxes, ...(current.drag ? [current.drag] : [])] : current.box ? [current.box] : []) {
     const [x, y, w, h] = b;
     const col = current.bin ? getComputedStyle(document.body).getPropertyValue(`--${current.bin}`) : "#f5b942";
     g.lineWidth = Math.max(4, p.width / 220);
@@ -371,6 +376,10 @@ function paint() {
   }
   updateForm();
 }
+
+// item boxes (any number, for photos with no sticker) instead of the one sticker box
+const boxingItems = () => !!current && (current.boxToken ? true : current.mode === "label" && current.condition === "no_tag");
+const MAX_ITEM_BOXES = 20;
 
 // map a pointer event to 0..1 image coordinates (canvas uses object-fit: contain)
 function toImage(e) {
@@ -388,11 +397,18 @@ $("shot").addEventListener("pointerdown", (e) => {
 $("shot").addEventListener("pointermove", (e) => {
   if (!dragStart) return;
   const [x2, y2] = toImage(e), [x1, y1] = dragStart;
-  current.box = [(x1 + x2) / 2, (y1 + y2) / 2, Math.abs(x2 - x1), Math.abs(y2 - y1)];
+  const b = [(x1 + x2) / 2, (y1 + y2) / 2, Math.abs(x2 - x1), Math.abs(y2 - y1)];
+  if (boxingItems()) current.drag = b; else { current.box = b; current.drewBox = true; }
   paint();
 });
+$("shot").addEventListener("pointercancel", () => { dragStart = null; if (current?.drag) { current.drag = null; paint(); } });
 $("shot").addEventListener("pointerup", () => {
   dragStart = null;
+  if (current?.drag) {
+    const b = current.drag; current.drag = null;
+    if (b[2] >= 0.01 && b[3] >= 0.01 && current.itemBoxes.length < MAX_ITEM_BOXES) current.itemBoxes.push(b);
+    paint(); return;
+  }
   if (current?.box && (current.box[2] < 0.01 || current.box[3] < 0.01)) { current.box = null; paint(); }
 });
 
@@ -430,6 +446,12 @@ function showResult(pred, auto = false) {
     $("saveNote").hidden = false;
     $("saveNote").textContent = pred.save_note === "saved" ? "Thanks! This photo was added to the BioTag dataset."
       : pred.save_note ? pred.save_note.replace(/^not saved: /, "Photo not kept: ") + "." : "";
+    if (pred.box_token) {
+      current.boxToken = pred.box_token; current.itemBoxes = [];
+      $("visBox").hidden = false; $("shot").classList.add("drawing");
+      $("hint").textContent = "Optional: drag a box around the item"; $("hint").hidden = false;
+      paint();
+    }
   } else {
     openLabel(pred.saved, pred);
   }
@@ -532,6 +554,7 @@ $("wrong").addEventListener("click", async () => {
 function openLabel(saved, pred, wasWrong = false) {
   current.saved = saved; current.mode = "label"; current.bin = null; current.condition = null;
   current.box = pred?.box || null;
+  current.itemBoxes = (saved.item_boxes || []).map(b => [...b]);
   wasWrong = wasWrong || ["TAG", "AI"].includes(pred?.src);
   $("unsureTitle").textContent = wasWrong ? `Not ${pred.bin}?` : pred?.src === "UNSURE" ? "Not sure" : "No sticker found";
   $("unsureSub").textContent = pred?.src === "NO_TAG"
@@ -552,14 +575,23 @@ function openLabel(saved, pred, wasWrong = false) {
   $("labelForm").scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
+function updateVisBox() {
+  const n = current.itemBoxes.length;
+  $("visBoxText").innerHTML = n ? `<b>${n} item${n > 1 ? "s" : ""} boxed</b> · drag to add another` : "Drag a box around the item in the photo";
+  $("visUndo").hidden = !n; $("visSave").disabled = !n;
+}
+
 function updateForm() {
+  if (current?.boxToken) return updateVisBox();
   if (!current || current.mode !== "label") return;
-  const noTag = current.condition === "no_tag";
-  $("boxText").innerHTML = noTag ? "Not needed: the whole photo is kept"
+  const noTag = current.condition === "no_tag", n = current.itemBoxes.length;
+  $("boxLabel").textContent = noTag ? "Item boxes (optional)" : "Sticker box";
+  $("clearBox").textContent = noTag ? "Undo" : "Clear";
+  $("boxText").innerHTML = noTag
+    ? (n ? `<b>${n} item${n > 1 ? "s" : ""} boxed</b> · drag to add another` : "Drag a box around each item")
     : current.box ? "<b>Box set</b> · drag again to redraw" : "No box yet · drag on the photo";
-  $("clearBox").hidden = noTag || !current.box;
-  $("shot").classList.toggle("drawing", !noTag);
-  $("hint").textContent = noTag ? "" : "Drag on the photo to box the sticker";
+  $("clearBox").hidden = noTag ? !n : !current.box;
+  $("hint").textContent = noTag ? "Drag a box around each item" : "Drag on the photo to box the sticker";
   $("hint").hidden = !$("hint").textContent;
   const ready = current.bin && current.condition;
   $("saveLabel").disabled = !ready;
@@ -571,17 +603,30 @@ for (const [id, key] of [["bin", "bin"], ["condition", "condition"]]) {
     const b = e.target.closest("button"); if (!b || !current) return;
     current[key] = b.dataset.v;
     $(id).querySelectorAll("button").forEach(x => x.classList.toggle("on", x === b));
-    updateForm();
+    // a box drawn by hand before picking No tag is an item box
+    if (boxingItems() && current.drewBox && current.box) { current.itemBoxes.push(current.box); current.box = null; current.drewBox = false; }
+    paint();
   });
 }
-$("clearBox").addEventListener("click", () => { current.box = null; paint(); });
+$("clearBox").addEventListener("click", () => { if (boxingItems()) current.itemBoxes.pop(); else current.box = null; paint(); });
+$("visUndo").addEventListener("click", () => { current.itemBoxes.pop(); paint(); });
+$("visSave").addEventListener("click", async () => {
+  $("visSave").disabled = true;
+  try {
+    await api("/api/itembox", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: current.boxToken, boxes: current.itemBoxes }) });
+    toast("Thanks! Box saved", true);
+    $("visBox").hidden = true; $("shot").classList.remove("drawing"); $("hint").hidden = true;
+  } catch (e) { toast("Save failed: " + e.message); updateVisBox(); }
+});
 
 $("saveLabel").addEventListener("click", async () => {
   const s = current.saved;
   try {
     const q = new URLSearchParams({ split: s.split, file: s.file });
     const row = await api("/api/label?" + q, { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ bin: current.bin, condition: current.condition, item: $("item").value, box: current.box }) });
+      body: JSON.stringify({ bin: current.bin, condition: current.condition, item: $("item").value, box: current.box,
+        item_boxes: current.condition === "no_tag" ? current.itemBoxes : [] }) });
     toast(row.split === "test" ? `Saved: ${row.bin}, ${nice(row.condition)}`
       : row.split === "no_tag" ? `Saved no-tag photo: ${row.bin}` : "Saved to needs_box (no box)", true);
     refresh(); if (fromHistory) openHistory(); else show("camera");
@@ -613,6 +658,7 @@ async function refresh() {
   if (s.unlabeled) todo.push(`<b>${s.unlabeled}</b> waiting for a label (☰ → History → Needs work)`);
   if (s.needs_box) todo.push(`<b>${s.needs_box}</b> in needs_box without a sticker box`);
   if (s.training) todo.push(`${s.training} moved to training by prepare_real.py`);
+  if (s.item_boxed) todo.push(`${s.item_boxed} no-tag photos with item boxes`);
   if (s.greenpt_saved) todo.push(`${s.greenpt_saved} no-tag photos labeled by GreenPT (check them)`);
   $("todo").innerHTML = todo.join(" · ") + cap;
 }
@@ -739,7 +785,7 @@ $("histList").addEventListener("click", async (e) => {
     $("item").value = r.item && r.item !== "item" ? r.item.replace(/-/g, " ") : "";
     document.querySelectorAll("#bin button").forEach(b => b.classList.toggle("on", b.dataset.v === r.bin));
     document.querySelectorAll("#condition button").forEach(b => b.classList.toggle("on", b.dataset.v === r.condition));
-    updateForm();
+    paint();
   }
   $("histPos").textContent = r.split === "needs_box" ? "Needs a sticker box" : r.bin === "unlabeled" ? "Needs a label" : "";
   window.scrollTo({ top: 0 });
