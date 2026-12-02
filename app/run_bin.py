@@ -413,8 +413,10 @@ def main():
     counts = Counter()
     history = deque(maxlen=args.stable)
     state = {}
-    armed = True          # must see "no tag" before the next item is counted
+    armed = True          # must see "no tag" before the next item is counted...
     empty_frames = 0
+    last = None           # ...or a new item replacing the last one: a different QR code, or a different
+    other_frames = 0      # bin held for 2x --stable frames (other_frames counts those)
     banner_until = 0.0
     trigger_until = 0.0
     trigger_votes = []
@@ -489,18 +491,25 @@ def main():
             if decision:
                 empty_frames = 0
                 history.append(decision[0])
-                if armed and len(history) == args.stable and len(set(history)) == 1:
-                    commit, armed = decision, False
+                steady = len(history) == args.stable and len(set(history)) == 1
+                # Items swapped without the view going empty in between: without this the screen
+                # stayed on the old bin while showing the new item's tag.
+                other_frames = other_frames + 1 if last and decision[0] != last[0] else 0
+                new_code = bool(decision[5]) and last is not None and decision[5] != last[5]
+                if steady and (armed or new_code or other_frames >= 2 * args.stable):
+                    commit, armed, other_frames = decision, False, 0
             elif mixed:                    # items for different bins: not empty, but nothing to sort yet
-                empty_frames = 0
+                empty_frames = other_frames = 0
                 history.clear()
             else:
                 empty_frames += 1
+                other_frames = 0
                 history.clear()
                 if empty_frames >= 8:
                     armed = True
 
         if commit:
+            last = commit
             b, src, conf, cond, dconf, payload = commit
             counts[b] += 1
             ser.send_bin(b, counts)
