@@ -84,8 +84,11 @@ def make_servo(args):
     from biotag.config import DEFAULTS
     from biotag.servo_lid import ServoLids
     lid = ServoLids(dict(DEFAULTS["servo"], pins=parse_servo_pins(args.servo_pins))).start()
-    first = next(iter(lid.lids.values()))
-    print(f"servo lids: {lid.describe()}; {first.rest:.0f} -> {first.open:.0f} -> {first.rest:.0f}")
+    first = next(iter(lid.lids.values()), None)
+    if first:
+        print(f"servo lids: {lid.describe()}; {first.rest:.0f} -> {first.open:.0f} -> {first.rest:.0f}")
+    for b, why in lid.failed.items():    # the bin still runs; that bin's lid just doesn't open
+        print(f"servo lids: no lid for {LETTER_TO_BIN[b]} ({why})")
     atexit.register(lid.stop)          # back to rest and release the pins, however we exit
     return lid
 
