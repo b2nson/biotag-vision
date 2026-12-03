@@ -124,7 +124,16 @@ def find_usb_camera():
     """First USB webcam's /dev/videoN. Its index moves (a CSI camera takes /dev/video0),
     so look it up by its USB id instead of guessing a number."""
     ids = sorted(Path("/dev/v4l/by-id").glob("usb-*-video-index0"))
-    return str(ids[0].resolve()) if ids else None
+    if ids:
+        return str(ids[0].resolve())
+    # Some cameras get no by-id link (udev rule missing, or no serial number): find a USB capture node in sysfs.
+    for node in sorted(Path("/sys/class/video4linux").glob("video*"), key=lambda p: int(p.name[5:] or 0)):
+        try:
+            if "/usb" in str((node / "device").resolve()) and (node / "index").read_text().strip() == "0":
+                return f"/dev/{node.name}"
+        except OSError:
+            continue
+    return None
 
 
 def open_source(src, width, height, fps, flip=0):
