@@ -12,7 +12,8 @@ A camera on an NVIDIA Jetson Orin Nano finds the BioTag sticker on an item and d
 
 1. Read the tag's code when it's visible.
 2. If it can't be read, a YOLO model finds the tag and a small classifier reads it.
-3. If the model isn't confident, send the item to landfill ("when in doubt, throw it out").
+3. If the sticker can't be read, or there is no sticker, ask GreenPT (a vision AI) what the item is. Without GreenPT, the item classifier on the Jetson guesses from the whole frame.
+4. If nothing is confident, send the item to landfill ("when in doubt, throw it out").
 
 ## What's here
 
@@ -144,7 +145,17 @@ This moves about 65% of the labeled test photos to `train/` and 15% to `val/`. T
 
 ## Items with no BioTag (item classifier)
 
-A third model, `models/biotag_item.pt`, looks at the whole camera frame and says which bin the item belongs in, or `empty` when nothing is there. `run_bin.py` uses it only when the detector finds no BioTag, so the order is: QR code, then sticker classifier, then item classifier, then landfill if unsure. It loads automatically when it sits next to `--cls` with the same file type (`biotag_item.pt` beside `biotag_cls.pt`, or `.engine` beside `.engine`). `--no-item` turns it off.
+A third model, `models/biotag_item.pt`, looks at the whole camera frame and says which bin the item belongs in, or `empty` when nothing is there. `run_bin.py` uses it to tell when an item is there and, when GreenPT is off or can't answer, to pick the bin. The order is: QR code, then sticker classifier, then GreenPT, then item classifier, then landfill if unsure. It loads automatically when it sits next to `--cls` with the same file type (`biotag_item.pt` beside `biotag_cls.pt`, or `.engine` beside `.engine`). `--no-item` turns it off.
+
+### GreenPT on the bin
+
+When the sticker classifier is unsure, or there's no sticker but an item is there, `run_bin.py` sends one camera frame to GreenPT (the same `glm-5.3-flash` model as the capture app) and sorts by its answer. The key setup is the same as for the capture app: `capture_app/.greenpt_key` or `GREENPT_API_KEY`. Without a key, the bin works as before.
+
+- GreenPT is asked **once per item**, in the background. While it answers (usually a second or two), the screen shows "Asking GreenPT about this item" and nothing is sorted.
+- No answer within `--greenpt-timeout` seconds (8), an error, or a confidence below `--greenpt-conf` (0.50): the item classifier decides instead.
+- `--greenpt-hour` (120) caps the requests per hour, to control cost. After that, the item classifier decides until the hour is up.
+- The item GreenPT named shows on the screen and goes in the `payload` column of `logs/scan_events.csv`, with `source` set to `GREENPT`.
+- `--no-greenpt` turns it off. Turn it off if camera frames must not leave the Jetson: they are sent to GreenPT's servers. It isn't used with `--trigger`.
 
 ### Boxes around items
 
