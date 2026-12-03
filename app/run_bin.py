@@ -572,7 +572,10 @@ def main():
     want_full = args.fullscreen and not args.no_display  # the f key flips it
     if not args.no_display:
         cv2.namedWindow(win, cv2.WINDOW_NORMAL)
-        cv2.setMouseCallback(win, fb.on_mouse)   # touchscreen taps arrive as left clicks
+        try:
+            cv2.setMouseCallback(win, fb.on_mouse)   # touchscreen taps arrive as left clicks
+        except cv2.error as e:                       # no clicks: the Y / N keys still answer
+            print(f"[feedback] no mouse/touch input ({e.err}); use the Y / N keys")
         if args.fullscreen:
             cv2.setWindowProperty(win, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
 
