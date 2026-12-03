@@ -34,6 +34,7 @@ import argparse
 import atexit
 import csv
 import json
+import signal
 import sys
 import time
 from collections import Counter, deque
@@ -536,6 +537,9 @@ def main():
     ap.add_argument("--max-frames", type=int, default=0, help="stop after N frames (testing)")
     ap.add_argument("--log", default="logs/scan_events.csv")
     args = ap.parse_args()
+    # systemctl stop sends SIGTERM, which by default kills Python without running atexit, so the lid
+    # servos kept getting pulses and their pins stayed claimed ("channel already in use"). Exit cleanly instead.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
 
     bins = Path(args.bins).read_text().split() if Path(args.bins).exists() else ["compost", "landfill", "recycle"]
     det = YOLO(args.det, task="detect")
