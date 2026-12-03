@@ -13,7 +13,8 @@ Setup once (Jetson Orin Nano, JetPack 5/6):
   2. sudo /opt/nvidia/jetson-io/jetson-io.py
        -> Configure Jetson 40pin Header -> Configure header pins manually
        -> enable the pwm on your pins (pin 33 = pwm5, 32 = pwm7, 15 = pwm1), save, reboot
-          The bin uses all three: recycle 33, landfill 15, compost 32.
+          The bin uses 33 (recycle) and 15 (landfill). Compost is on pin 31, which has no
+          hardware PWM: this script drives it with software PWM (same as the bin).
      or non-interactively: sudo /opt/nvidia/jetson-io/config-by-function.py -o dt pwm1 pwm5 pwm7
      (-o dtbo only writes the file and does not apply it at boot)
   3. pwm5 (pin 33), pwm1 (pin 15) and pwm7 (pin 32) run from a 408 MHz clock by default and
@@ -32,6 +33,7 @@ from __future__ import annotations
 import argparse
 import sys
 import time
+from pathlib import Path
 
 PERIOD_US = 20000  # 50 Hz servo frame
 
@@ -53,7 +55,8 @@ def sweep(pwm, start: float, end: float, args) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--pin", type=int, default=33, help="BOARD pin number with PWM enabled (15, 32 or 33)")
+    ap.add_argument("--pin", type=int, default=33,
+                    help="BOARD pin: 15, 32 or 33 use hardware PWM, any other pin software PWM (e.g. 31 for compost)")
     ap.add_argument("--start", type=float, default=90, help="rest angle, degrees")
     ap.add_argument("--turn", type=float, default=50, help="how far to turn, degrees")
     ap.add_argument("--hold", type=float, default=2.0, help="seconds to stay turned")
@@ -76,7 +79,13 @@ def main() -> int:
     end = args.start + args.turn
     GPIO.setmode(GPIO.BOARD)
     GPIO.setup(args.pin, GPIO.OUT, initial=GPIO.LOW)
-    pwm = GPIO.PWM(args.pin, 1_000_000 // PERIOD_US)
+    if args.pin in (15, 32, 33):
+        pwm = GPIO.PWM(args.pin, 1_000_000 // PERIOD_US)
+    else:                                   # no hardware PWM on this pin: time the pulses in software
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from biotag.servo_lid import SoftPwm
+        print(f"pin {args.pin} has no hardware PWM: using software PWM")
+        pwm = SoftPwm(GPIO, args.pin, 1_000_000 // PERIOD_US)
     try:
         pwm.start(duty_for(args.start, args.min_us, args.max_us))
         time.sleep(0.5)  # let it settle at the rest angle

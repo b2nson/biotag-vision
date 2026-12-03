@@ -5,7 +5,7 @@ import time
 from biotag.cameras.simple import MockCamera
 from biotag.config import DEFAULTS
 from biotag.main import App
-from biotag.servo_lid import ServoLid, ServoLids, SoftPwm, duty_for, make_lid
+from biotag.servo_lid import ServoLid, ServoLids, SoftPwm, SoftPwmProcess, duty_for, make_lid
 from tests.test_tag_and_app import empty_frame, frame_with_tag, step_until
 
 
@@ -196,18 +196,19 @@ def test_soft_pwm_sends_servo_pulses_and_stops_at_duty_zero():
     assert gpio.outputs[-1][1:] == (31, gpio.LOW)
 
 
-def test_default_pins_are_all_hardware_pwm():
+def test_default_pins_recycle_33_landfill_15_hardware_compost_31_software():
     gpio = MultiGpio()
-    lids = make_lid(servo_cfg(), gpio).start()       # default pins: recycle 33, landfill 15, compost 32
+    lids = make_lid(servo_cfg(), gpio).start()       # default pins: recycle 33, landfill 15, compost 31
     try:
-        assert set(gpio.pwms) == {33, 15, 32} and not any(l.software for l in lids.lids.values())
+        assert set(gpio.pwms) == {33, 15} and lids.lids["C"].software and lids.lids["C"].pin == 31
         assert lids.open_lid("L") and wait_event(lids) == [["EVT", "CLOSED", "L", "CYCLE"]]
-        assert TOP in gpio.pwms[15].duties and gpio.pwms[32].duties == [REST] and gpio.pwms[33].duties == [REST]
+        assert TOP in gpio.pwms[15].duties and gpio.pwms[33].duties == [REST]
+        before = len(high_pulses(gpio, 31))
         assert lids.open_lid("C") and wait_event(lids) == [["EVT", "CLOSED", "C", "CYCLE"]]
-        assert TOP in gpio.pwms[32].duties
+        assert len(high_pulses(gpio, 31)) > before + 5
     finally:
         lids.stop()
-    assert sorted(gpio.cleaned) == [15, 32, 33]
+    assert sorted(gpio.cleaned) == [15, 31, 33]
 
 
 def test_pins_without_hardware_pwm_get_software_pwm():
@@ -245,7 +246,7 @@ def test_bins_without_a_servo_report_closed_and_single_pin_config_still_works():
 
 
 def test_default_config_has_one_servo_per_bin():
-    assert DEFAULTS["servo"]["pins"] == {"R": 33, "L": 15, "C": 32}
+    assert DEFAULTS["servo"]["pins"] == {"R": 33, "L": 15, "C": 31}
 
 
 class BrokenPinGpio(MultiGpio):
@@ -270,3 +271,51 @@ def test_a_servo_that_fails_to_start_is_skipped_and_the_others_still_work():
         assert lids.open_lid("R") and wait_event(lids) == [["EVT", "CLOSED", "R", "CYCLE"]]
     finally:
         lids.stop()
+
+
+def test_software_pwm_process_keeps_pulses_exact_while_the_bin_is_busy(tmp_path, monkeypatch):
+    """In-process software PWM stretched 1.45 ms pulses to 6-11 ms while another Python thread was busy
+    (the GIL). The bin runs it in a child process instead, which a busy parent can't slow down."""
+    import os
+    import threading
+    log = tmp_path / "gpio.log"
+    fake = os.path.join(os.path.dirname(__file__), "fake_jetson")
+    monkeypatch.setenv("FAKE_GPIO_LOG", str(log))
+    monkeypatch.setenv("PYTHONPATH", fake + os.pathsep + os.environ.get("PYTHONPATH", ""))
+    stop = threading.Event()
+
+    def busy():
+        while not stop.is_set():
+            sum(range(1000))
+
+    t = threading.Thread(target=busy, daemon=True)
+    t.start()
+    pwm = SoftPwmProcess(31, 50)
+    try:
+        pwm.start(7.25)                     # 1.45 ms, the rest angle
+        time.sleep(1.5)
+        pwm.ChangeDutyCycle(0)
+        time.sleep(0.2)
+    finally:
+        pwm.stop()
+        stop.set()
+    lines = log.read_text().split("\n")
+    assert lines[0] == "setup 31" and "cleanup 31" in lines
+    pulses, start = [], None
+    for line in lines:
+        parts = line.split()
+        if len(parts) == 3 and parts[1] == "31":
+            if parts[2] == "1":
+                start = float(parts[0])
+            elif start is not None:
+                pulses.append(1000 * (float(parts[0]) - start))
+                start = None
+    pulses.sort()
+    assert len(pulses) > 30
+    assert 1.40 <= pulses[len(pulses) // 2] <= 1.55, pulses[len(pulses) // 2]
+    assert pulses[-len(pulses) // 20] < 2.0, pulses[-len(pulses) // 20]   # 95% within 0.55 ms of target
+
+
+def test_real_jetson_software_pins_run_in_a_child_process():
+    lid = ServoLid(servo_cfg(pin=31))      # no gpio passed in = the real Jetson.GPIO path
+    assert lid.software

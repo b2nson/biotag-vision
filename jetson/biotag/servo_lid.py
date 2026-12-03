@@ -9,7 +9,7 @@ tools/servo_direct.py. Other bins have no lid, so they report CLOSED at once.
 PWM setup (jetson-io, the pin 33 50 Hz overlay, wiring) is described in
 tools/servo_direct.py.
 
-One servo per bin: make_lid(cfg) with servo.pins, e.g. {R: 33, L: 15, C: 32}, gives a ServoLids
+One servo per bin: make_lid(cfg) with servo.pins, e.g. {R: 33, L: 15, C: 31}, gives a ServoLids
 that runs each bin's own servo. Only pins 15, 32 and 33 have hardware PWM on the Orin Nano; any
 other pin gets software PWM (SoftPwm): pulses timed by a thread, a little jittery, so the pulses
 stop once the lid is back at rest and the servo doesn't buzz.
@@ -19,14 +19,18 @@ from __future__ import annotations
 import errno
 import logging
 import queue
+import subprocess
+import sys
 import threading
 import time
+from pathlib import Path
 from typing import List, Optional
 
 log = logging.getLogger("biotag.servo")
 
 PERIOD_US = 20000  # 50 Hz servo frame
-HARDWARE_PWM_PINS = {15, 32, 33}   # Jetson Orin Nano 40-pin header (pwm1, pwm7, pwm5)
+HARDWARE_PWM_PINS = {15, 32, 33}
+SPIN_S = 0.0003   # SoftPwm: last part of each pulse is timed by spinning, not sleep()   # Jetson Orin Nano 40-pin header (pwm1, pwm7, pwm5)
 
 
 class SoftPwm:
@@ -59,7 +63,11 @@ class SoftPwm:
             high = self.period * self._duty / 100.0
             if high > 0:
                 g.output(self.pin, g.HIGH)
-                time.sleep(high)
+                end = time.perf_counter() + high
+                # sleep() overshoots by ~0.1 ms (~10 degrees), so sleep most of the pulse and spin the rest
+                time.sleep(max(0.0, high - SPIN_S))
+                while time.perf_counter() < end:
+                    pass
                 g.output(self.pin, g.LOW)
             nxt += self.period
             time.sleep(max(0.0, nxt - time.perf_counter()))
@@ -72,6 +80,37 @@ def duty_for(angle: float, min_us: int, max_us: int) -> float:
     angle = max(0.0, min(180.0, angle))
     pulse = min_us + (max_us - min_us) * angle / 180.0
     return 100.0 * pulse / PERIOD_US
+
+
+class SoftPwmProcess:
+    """SoftPwm in a child process (softpwm_proc.py), same calls as Jetson.GPIO.PWM. Used by the bin:
+    in its own process the main loop's Python work held the GIL and stretched pulses to 6-11 ms."""
+
+    def __init__(self, pin: int, freq: int):
+        self.pin, self.freq = pin, freq
+        self._proc: Optional[subprocess.Popen] = None
+
+    def start(self, duty: float) -> None:
+        # -m from jetson/, not the file path: biotag/types.py would shadow the standard library's types
+        self._proc = subprocess.Popen([sys.executable, "-m", "biotag.softpwm_proc", str(self.pin), str(self.freq)],
+                                      cwd=str(Path(__file__).resolve().parents[1]), stdin=subprocess.PIPE, text=True)
+        self.ChangeDutyCycle(duty)
+
+    def ChangeDutyCycle(self, duty: float) -> None:
+        if self._proc is None or self._proc.poll() is not None:
+            raise OSError(f"software PWM process for pin {self.pin} isn't running")
+        self._proc.stdin.write(f"{duty:.4f}\n")
+        self._proc.stdin.flush()
+
+    def stop(self) -> None:
+        if self._proc is None:
+            return
+        try:
+            self._proc.stdin.close()               # EOF: it sends LOW and releases the pin
+            self._proc.wait(timeout=2)
+        except (OSError, subprocess.TimeoutExpired):
+            self._proc.kill()
+        self._proc = None
 
 
 class ServoLid:
@@ -98,6 +137,16 @@ class ServoLid:
 
     # ---- lifecycle (same shape as Esp32Link) ----------------------------
     def start(self) -> "ServoLid":
+        if self.software and self._gpio is None:   # real Jetson: pulses from a child process (own GIL)
+            self._pwm = SoftPwmProcess(self.pin, 1_000_000 // PERIOD_US)
+            self._pwm.start(self._duty(self.rest))
+            time.sleep(0.5)                    # move to rest, then stop the pulses
+            self._pwm.ChangeDutyCycle(0)
+            self._angle = self.rest
+            self.connected = True
+            log.info("servo lid on pin %d (software PWM process) for bins %s (%.0f -> %.0f deg)",
+                     self.pin, ",".join(sorted(self.bins)), self.rest, self.open)
+            return self
         if self._gpio is None:
             try:
                 import Jetson.GPIO as gpio
