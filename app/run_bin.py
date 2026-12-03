@@ -44,7 +44,7 @@ from pathlib import Path
 import cv2
 from ultralytics import YOLO
 
-from bin_screen import draw  # the live screen (layout from the Figma design "BioTag Bin Screen")
+from bin_screen import draw, hit  # the live screen (layout from the Figma design "BioTag Bin Screen")
 import greenpt as greenpt_api
 
 try:  # second QR decoder, much better on blurry or stained tags (needs libzbar0)
@@ -402,6 +402,71 @@ class GreenPTStep:
         return decision, False
 
 
+class Feedback:
+    """After a sort the AI made (anything but a QR code), ask "Is the AI right?" with Right / Wrong buttons.
+
+    Tap or click a button, or press Y / N. The answer goes in logs/feedback.csv (next to --log) and the
+    frame the bin sorted by is saved to data/feedback/<right|wrong>/, for checking and retraining.
+    """
+    FIELDS = ["timestamp", "answer", "bin", "source", "confidence", "tag_condition", "item", "reason", "file"]
+
+    def __init__(self, args):
+        self.on, self.secs = not args.no_feedback, args.feedback_secs
+        self.dir = Path(args.feedback_dir)
+        self.csv = Path(args.log).parent / "feedback.csv"
+        self.pending = None      # (decision, frame, GreenPT answer) waiting for an answer
+        self.until = 0.0         # pending: when the question goes away; answered: when the thanks goes away
+        self.done = ""
+        self.click = None        # (x, y) of the last click, from the mouse callback
+
+    def on_mouse(self, event, x, y, flags, param):
+        if event == cv2.EVENT_LBUTTONDOWN:
+            self.click = (x, y)
+
+    def ask(self, decision, frame, gpt_answer, now):
+        if self.on and decision[1] != "TAG":
+            self.pending, self.until, self.done = (decision, frame.copy(), gpt_answer), now + self.secs, ""
+
+    def handle(self, key, now):
+        """Apply a Y / N key or a click on a button."""
+        click, self.click = self.click, None
+        if self.pending is None:
+            return
+        answer = {ord("y"): "right", ord("n"): "wrong"}.get(key) or (hit(*click) if click else None)
+        if answer:
+            self.save(answer)
+            self.pending, self.done, self.until = None, f"Thanks! Saved as {answer}", now + 2.0
+
+    def save(self, answer):
+        (b, src, conf, cond, _, payload), frame, g = self.pending
+        stamp = datetime.now()
+        folder = self.dir / answer
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / (f"{b}_{src.lower()}_{stamp:%Y%m%d_%H%M%S_%f}"[:-3] + ".jpg")
+        cv2.imwrite(str(path), frame, [cv2.IMWRITE_JPEG_QUALITY, 90])
+        g = g if isinstance(g, dict) and "bin" in g else {}
+        new = not self.csv.exists()
+        self.csv.parent.mkdir(parents=True, exist_ok=True)
+        with open(self.csv, "a", newline="") as f:
+            w = csv.writer(f)
+            if new:
+                w.writerow(self.FIELDS)
+            w.writerow([stamp.isoformat(timespec="seconds"), answer, b, src, f"{conf:.3f}", cond,
+                        g.get("item", ""), g.get("reason", ""), str(path)])
+        print(f"[feedback] {answer}: {b} via {src} -> {path}")
+
+    def screen(self, state, now):
+        """Put the question (or the thanks) on the screen; drop it when its time is up."""
+        if self.pending is not None and now > self.until:
+            self.pending = None
+        if self.done and now > self.until:
+            self.done = ""
+        state["ask"] = self.pending is not None
+        if self.pending is not None and self.pending[2] and not state.get("greenpt"):
+            state["greenpt"] = self.pending[2]     # keep GreenPT's answer up while asking about it
+        state["ask_done"] = self.done
+
+
 # -------------------------------------------------------------------- main
 def main():
     ap = argparse.ArgumentParser()
@@ -436,8 +501,13 @@ def main():
     ap.add_argument("--greenpt-model", default=greenpt_api.DEFAULT_MODEL, help="GreenPT vision model")
     ap.add_argument("--greenpt-url", default=greenpt_api.DEFAULT_URL)
     ap.add_argument("--greenpt-timeout", type=float, default=8.0, help="seconds to wait for GreenPT before using the local models")
-    ap.add_argument("--greenpt-conf", type=float, default=0.50, help="GreenPT confidence needed to use its answer")
+    ap.add_argument("--greenpt-conf", type=float, default=0.0,
+                    help="GreenPT confidence needed to use its answer (default 0: GreenPT always decides when asked)")
     ap.add_argument("--greenpt-hour", type=int, default=120, help="most GreenPT requests per hour (cost guard)")
+    ap.add_argument("--no-feedback", action="store_true", help="don't ask \"Is the AI right?\" after a sort")
+    ap.add_argument("--feedback-secs", type=float, default=15.0, help="how long the Right / Wrong buttons stay up")
+    ap.add_argument("--feedback-dir", default=str(Path(__file__).resolve().parents[1] / "data" / "feedback"),
+                    help="where Right / Wrong photos are saved")
     ap.add_argument("--stable", type=int, default=5, help="frames a decision must hold before sorting")
     ap.add_argument("--no-decode", action="store_true", help="skip QR decoding, always use the classifier")
     ap.add_argument("--serial", default=None, help="ESP32 port, e.g. /dev/ttyUSB0 or /dev/ttyACM0")
@@ -460,6 +530,7 @@ def main():
     item = load_item_model(args)
     box_model, box_keep = load_item_boxes(args, item)
     gpt = GreenPTStep(args)
+    fb = Feedback(args)
     qr = cv2.QRCodeDetector()
     ser = Serial(args.serial, args.baud)
     lid = make_servo(args) if args.servo else None
@@ -483,6 +554,7 @@ def main():
     want_full = args.fullscreen and not args.no_display  # the f key flips it
     if not args.no_display:
         cv2.namedWindow(win, cv2.WINDOW_NORMAL)
+        cv2.setMouseCallback(win, fb.on_mouse)   # touchscreen taps arrive as left clicks
         if args.fullscreen:
             cv2.setWindowProperty(win, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
 
@@ -588,6 +660,8 @@ def main():
                     armed = True
                     gpt.reset()
 
+        if armed and not args.trigger and (decision or waiting or mixed):
+            fb.pending = None              # a new item is in view: the question was about the last one
         if commit:
             last = commit
             if commit[1] in ("TAG", "AI"):  # a sticker was read: a different item from the one GreenPT saw
@@ -600,6 +674,7 @@ def main():
                     print("[servo] lid still cycling, skipped")
             log.writerow([datetime.now().isoformat(timespec="seconds"), b, src, f"{conf:.3f}", cond, f"{dconf:.3f}", payload])
             logf.flush()
+            fb.ask(commit, frame, gpt.panel if src == "GREENPT" else None, now)
             state["banner_bin"] = b
             state["banner_sub"] = {"TAG": "Read from BioTag", "AI": "Read by AI (tag unreadable)",
                                    "UNSURE": "Unsure: when in doubt, landfill",
@@ -608,7 +683,8 @@ def main():
                                    "NO_TAG": "No tag found"}.get(src, src)
             banner_until = now + 2.0
             print(f"[sorted] {b:<9} via {src:<6} conf={conf:.2f} tag={cond}")
-        elif now > banner_until and armed:  # not armed = the sorted item is still there, keep showing its bin
+        elif now > banner_until and armed and fb.pending is None:  # not armed = the sorted item is still there,
+            # keep showing its bin; same while the bin asks whether the AI was right
             state.pop("banner_bin", None)
             state["banner_sub"] = "Asking GreenPT about this item" if waiting else "Place an item under the camera"
 
@@ -621,7 +697,7 @@ def main():
             if src == "GREENPT":           # payload holds the item GreenPT named
                 state["info"] = (["BioTag: None in view"] if cond == "no_tag" else
                                  [f"Tag found: {dconf:.0%}", "Tag read: Unsure"]) \
-                                + ["Read by: GreenPT", f"Bin guess: {b.capitalize()} {conf:.0%}"]
+                                + ["Read by: GreenPT"]   # bin and confidence are in the GREENPT THINKS box
             elif cond == "no_tag":
                 state["info"] = ["BioTag: None in view", "Read by: Item AI", f"Bin guess: {b.capitalize()} {conf:.0%}"]
             else:
@@ -634,6 +710,8 @@ def main():
             state["info"] = ["Item: In view", "Read by: GreenPT"]
         else:
             state["info"] = ["BioTag: None in view"]
+
+        fb.screen(state, now)
 
         dt = time.time() - t_prev
         t_prev = time.time()
@@ -650,6 +728,7 @@ def main():
                     cv2.setWindowProperty(win, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_NORMAL)
                     cv2.setWindowProperty(win, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
             key = cv2.waitKey(1) & 0xFF
+            fb.handle(key, time.time())
             if key in (ord("q"), 27):
                 break
             if key == ord("r"):

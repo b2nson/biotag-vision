@@ -152,10 +152,19 @@ A third model, `models/biotag_item.pt`, looks at the whole camera frame and says
 When the sticker classifier is unsure, or there's no sticker but an item is there, `run_bin.py` sends one camera frame to GreenPT (the same `glm-5.3-flash` model as the capture app) and sorts by its answer. The key setup is the same as for the capture app: `capture_app/.greenpt_key` or `GREENPT_API_KEY`. Without a key, the bin works as before.
 
 - GreenPT is asked **once per item**, in the background. While it answers (usually a second or two), the screen shows "Asking GreenPT about this item" and nothing is sorted.
-- No answer within `--greenpt-timeout` seconds (8), an error, or a confidence below `--greenpt-conf` (0.50): the item classifier decides instead.
+- GreenPT's answer is final, however sure it is. Set `--greenpt-conf` (default 0) to use the item classifier when GreenPT is less sure than that.
+- No answer within `--greenpt-timeout` seconds (8), or an error: the item classifier decides instead.
 - `--greenpt-hour` (120) caps the requests per hour, to control cost. After that, the item classifier decides until the hour is up.
-- A **GreenPT thinks** box under the details shows GreenPT's bin, how sure it is, the item and its reason, or "Looking at the item…" while it answers. A guess too unsure to sort by still shows there. The item also goes in the `payload` column of `logs/scan_events.csv`, with `source` set to `GREENPT`.
+- A **GreenPT thinks** box under the details shows GreenPT's bin, how sure it is, the item and its reason, or "Looking at the item…" while it answers. The item also goes in the `payload` column of `logs/scan_events.csv`, with `source` set to `GREENPT`.
 - `--no-greenpt` turns it off. Turn it off if camera frames must not leave the Jetson: they are sent to GreenPT's servers. It isn't used with `--trigger`.
+
+### Is the AI right?
+
+After every sort that wasn't read from a QR code (sticker AI, GreenPT, item classifier or unsure), the bin screen asks **Is the AI right?** with two buttons, **Right** and **Wrong**. Tap one on a touchscreen, click it with a mouse, or press **Y** or **N** on a keyboard.
+
+- Each answer is added to `logs/feedback.csv` (next to `--log`): the time, the answer, the bin, who decided it, its confidence, and GreenPT's item and reason. The camera frame the bin sorted by is saved to `data/feedback/right/` or `data/feedback/wrong/`. Use the wrong ones to see what the models get wrong, and label them for retraining.
+- The buttons stay up for `--feedback-secs` seconds (15), or until the next item is placed. The result card stays on screen while they're up.
+- `--no-feedback` hides them. `--feedback-dir` changes where the photos go.
 
 ### Boxes around items
 
