@@ -363,6 +363,7 @@ class GreenPTStep:
     def reset(self):
         """Forget the current item (it was sorted, or it left the view)."""
         self.job, self.started, self.answer = None, 0.0, None   # answer: dict, or False = use the local models
+        self.panel = None   # what the GREENPT THINKS box shows: {"status": "asking" | "failed"}, the answer, or None
 
     def step(self, decision, frame, now, may_ask=True):
         """(decision, waiting). Replaces a fallback decision (item AI / unsure) with GreenPT's answer.
@@ -380,17 +381,19 @@ class GreenPTStep:
             else:
                 self.sent.append(now)
                 self.job, self.started = self.pool.submit(self.client.classify_image, frame.copy()), now
+                self.panel = {"status": "asking"}
         if self.job is not None:
             if self.job.done():
                 a = self.job.result()
                 self.job = None
                 ok = bool(a) and a["confidence"] >= self.args.greenpt_conf
                 self.answer = a if ok else False
+                self.panel = a or {"status": "failed"}   # a guess too unsure to sort by is still shown
                 print(f"[greenpt] {a['bin']} ({a['item']}, {a['confidence']:.2f})" + ("" if ok else ": too unsure")
                       if a else "[greenpt] no answer, using the local models")
             elif now - self.started > self.args.greenpt_timeout + 2:
                 print("[greenpt] timed out, using the local models")
-                self.job, self.answer = None, False
+                self.job, self.answer, self.panel = None, False, {"status": "failed"}
             else:
                 return None, True
         if self.answer:
@@ -587,7 +590,7 @@ def main():
 
         if commit:
             last = commit
-            if commit[1] != "GREENPT":     # a different item: its own GreenPT answer, if it needs one
+            if commit[1] in ("TAG", "AI"):  # a sticker was read: a different item from the one GreenPT saw
                 gpt.reset()
             b, src, conf, cond, dconf, payload = commit
             counts[b] += 1
@@ -609,7 +612,8 @@ def main():
             state.pop("banner_bin", None)
             state["banner_sub"] = "Asking GreenPT about this item" if waiting else "Place an item under the camera"
 
-        state["reason"] = gpt.answer["reason"] if decision and decision[1] == "GREENPT" and gpt.answer else ""
+        # The GREENPT THINKS box: GreenPT's answer for the item in view (hidden once a sticker is read).
+        state["greenpt"] = gpt.panel if waiting or not decision or decision[1] not in ("TAG", "AI") else None
         if decision:
             b, src, conf, cond, dconf, payload = decision
             read_by = {"TAG": "BioTag", "AI": "Sticker AI", "ITEM": "Item AI", "UNSURE": "Unsure",
@@ -617,7 +621,7 @@ def main():
             if src == "GREENPT":           # payload holds the item GreenPT named
                 state["info"] = (["BioTag: None in view"] if cond == "no_tag" else
                                  [f"Tag found: {dconf:.0%}", "Tag read: Unsure"]) \
-                                + ["Read by: GreenPT", f"Item: {payload or '?'}", f"Bin guess: {b.capitalize()} {conf:.0%}"]
+                                + ["Read by: GreenPT", f"Bin guess: {b.capitalize()} {conf:.0%}"]
             elif cond == "no_tag":
                 state["info"] = ["BioTag: None in view", "Read by: Item AI", f"Bin guess: {b.capitalize()} {conf:.0%}"]
             else:
@@ -627,7 +631,7 @@ def main():
         elif mixed:
             state["info"] = ["Items: Different bins", "Tip: One at a time, please"]
         elif waiting:
-            state["info"] = ["Item: In view", "Read by: GreenPT", "GreenPT: Asking..."]
+            state["info"] = ["Item: In view", "Read by: GreenPT"]
         else:
             state["info"] = ["BioTag: None in view"]
 

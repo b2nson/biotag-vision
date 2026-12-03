@@ -154,7 +154,7 @@ When the sticker classifier is unsure, or there's no sticker but an item is ther
 - GreenPT is asked **once per item**, in the background. While it answers (usually a second or two), the screen shows "Asking GreenPT about this item" and nothing is sorted.
 - No answer within `--greenpt-timeout` seconds (8), an error, or a confidence below `--greenpt-conf` (0.50): the item classifier decides instead.
 - `--greenpt-hour` (120) caps the requests per hour, to control cost. After that, the item classifier decides until the hour is up.
-- The item GreenPT named shows on the screen and goes in the `payload` column of `logs/scan_events.csv`, with `source` set to `GREENPT`.
+- A **GreenPT thinks** box under the details shows GreenPT's bin, how sure it is, the item and its reason, or "Looking at the item…" while it answers. A guess too unsure to sort by still shows there. The item also goes in the `payload` column of `logs/scan_events.csv`, with `source` set to `GREENPT`.
 - `--no-greenpt` turns it off. Turn it off if camera frames must not leave the Jetson: they are sent to GreenPT's servers. It isn't used with `--trigger`.
 
 ### Boxes around items
