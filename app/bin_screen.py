@@ -10,7 +10,8 @@ used by the other bin app's screen, jetson/biotag/display.py.
   state["banner_bin"]  bin just sorted (shows the colored result card), or absent for "Ready"
   state["banner_sub"]  line under the big word
   state["info"]        detail rows, "Label: value" strings
-  state["reason"]      GreenPT's one-sentence reason, shown under the details (optional)
+  state["greenpt"]     GreenPT's answer {"bin", "confidence", "item", "reason"}, or {"status": "asking" | "failed"},
+                       shown in a GREENPT THINKS box under the details; absent / None = no box
 """
 from __future__ import annotations
 
@@ -292,25 +293,36 @@ def details(canvas, txt, y, rows, heading="DETAILS", max_rows=6):
     return y
 
 
-def paragraph(canvas, txt, y, bottom, heading, text, size=14, line_h=20):
-    """An overline, then text wrapped to the panel width in as many lines as fit above bottom
-    (the last line that fits ends in "..." when the text is longer)."""
-    px = PANEL_X
-    if y + 9 + 4 + line_h > bottom:
-        return y
-    txt.add(px, y, heading, "semibold", 12, C["muted"], tracking=0.10)
-    y += 9 + 8
-    words = text.split()
-    while words and y + line_h <= bottom:
-        last = y + 2 * line_h > bottom
+def greenpt_section(canvas, txt, y, bottom, g):
+    """The GREENPT THINKS box, as in the phone app: bin and confidence, the item, then the reason
+    wrapped in as many lines as fit above bottom (the last one ends in "..." if it is cut short)."""
+    px, right = PANEL_X, PANEL_X + PANEL_W
+    if y + 9 + 13 + 16 > bottom:
+        return
+    txt.add(px, y, "GREENPT THINKS", "semibold", 12, C["muted"], tracking=0.10)
+    y += 9 + 13
+    if "bin" not in g:
+        note = "Looking at the item\u2026" if g.get("status") == "asking" else "No answer"
+        txt.add(px, y, note, "medium", 15, C["muted"])
+        return
+    cv2.circle(canvas, (px + 5, y + 6), 5, bin_color(g["bin"]), -1, cv2.LINE_AA)
+    txt.add(px + 22, y, g["bin"].upper(), "bold", 16, C["text"], tracking=0.02)
+    txt.add(right, y, f"{g['confidence']:.0%} sure", "semibold", 15, C["text"], align="right")
+    y += 12 + 12
+    item = g.get("item", "")
+    if item and y + 14 <= bottom:
+        txt.add(px, y, txt.fit(item[0].upper() + item[1:], "semibold", 14, PANEL_W), "semibold", 14, C["text"])
+        y += 10 + 10
+    words = g.get("reason", "").split()
+    while words and y + 14 <= bottom:
+        last = y + 18 + 14 > bottom
         n = len(words)
-        while n > 1 and txt.width(" ".join(words[:n]), "medium", size) > PANEL_W:
+        while n > 1 and txt.width(" ".join(words[:n]), "medium", 13) > PANEL_W:
             n -= 1
         line = " ".join(words if last else words[:n])
-        txt.add(px, y, txt.fit(line, "medium", size, PANEL_W), "medium", size, C["text"])
+        txt.add(px, y, txt.fit(line, "medium", 13, PANEL_W), "medium", 13, C["muted"])
         words = [] if last else words[n:]
-        y += line_h
-    return y
+        y += 18
 
 
 def dot_rows(canvas, txt, y, rows):
@@ -384,8 +396,8 @@ def draw(frame, dets, state, counts, fps, canvas_size=(W, H), items=()):
     else:
         y = result_card(canvas, txt, y, None, "WAITING", "Ready", sub)
     y = details(canvas, txt, y, [_split(line) for line in state.get("info", [])])
-    if state.get("reason"):
-        paragraph(canvas, txt, y + 12, bottom_top(3, bar=True) - 16, "WHY", state["reason"])
+    if state.get("greenpt"):
+        greenpt_section(canvas, txt, y + 12, bottom_top(3, bar=True) - 16, state["greenpt"])
 
     y = bottom_top(3, bar=True)                   # session counts, pinned to the bottom
     total = sum(counts.get(b, 0) for b in BINS)
