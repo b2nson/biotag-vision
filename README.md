@@ -76,7 +76,9 @@ python3 -m venv --system-site-packages .venv-tf      # JetPack OpenCV and NumPy 
 
 Installing TensorFlow into `.venv` gives TensorFlow 2.22, and the script crashes on start with "compiled against NumPy C-API version 0x12" and a segmentation fault.
 
-To run it all the time, it's the user service `biotag-bin` ([jetson/biotag-bin.service](jetson/biotag-bin.service)), with the TensorRT engines and the lid servo. It starts with the desktop session, so the Jetson logs in to the desktop automatically (GDM autologin) and has screen lock, blanking and sleep turned off. Install steps are at the top of the service file.
+To run it all the time, it's the user service `biotag-bin` ([jetson/biotag-bin.service](jetson/biotag-bin.service)), with the TensorRT engines and the lid servos. It starts with the desktop session, so the Jetson logs in to the desktop automatically (GDM autologin) and has screen lock, blanking and sleep turned off. Install steps are at the top of the service file.
+
+**Lid servos:** with `--servo`, each bin has its own servo on the Jetson's 40-pin header: **recycle on pin 33, landfill on pin 15, compost on pin 32**. Sorting an item turns that bin's servo 90 -> 140 -> 90 degrees. All three are hardware PWM pins. Turn on their PWM once with `sudo /opt/nvidia/jetson-io/jetson-io.py` (pin 33 = pwm5, 15 = pwm1, 32 = pwm7), then reboot. Pin 33 also needs the 50 Hz overlay in [jetson/dt](jetson/dt) (see [jetson/tools/servo_direct.py](jetson/tools/servo_direct.py)). Change the pins with `--servo-pins recycle=33,landfill=15,compost=32`; a bin left out has no lid. Pins without hardware PWM also work, with software PWM, which is a little jittery.
 
 ```bash
 systemctl --user status biotag-bin      # on the Jetson
