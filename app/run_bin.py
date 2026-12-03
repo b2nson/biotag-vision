@@ -609,6 +609,7 @@ def main():
             state.pop("banner_bin", None)
             state["banner_sub"] = "Asking GreenPT about this item" if waiting else "Place an item under the camera"
 
+        state["reason"] = gpt.answer["reason"] if decision and decision[1] == "GREENPT" and gpt.answer else ""
         if decision:
             b, src, conf, cond, dconf, payload = decision
             read_by = {"TAG": "BioTag", "AI": "Sticker AI", "ITEM": "Item AI", "UNSURE": "Unsure",
