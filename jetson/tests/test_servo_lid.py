@@ -5,7 +5,7 @@ import time
 from biotag.cameras.simple import MockCamera
 from biotag.config import DEFAULTS
 from biotag.main import App
-from biotag.servo_lid import ServoLid, duty_for
+from biotag.servo_lid import ServoLid, ServoLids, SoftPwm, duty_for, make_lid
 from tests.test_tag_and_app import empty_frame, frame_with_tag, step_until
 
 
@@ -43,7 +43,7 @@ class FakeGpio:
         assert freq == 50
         return self.pwm
 
-    def cleanup(self):
+    def cleanup(self, pin=None):
         self.cleaned = True
 
 
@@ -139,3 +139,110 @@ def test_reverse_off_turns_the_other_way():
         assert max(gpio.pwm.duties) == duty_for(140, 500, 2400)
     finally:
         lid.stop()
+
+
+class MultiGpio:
+    """Fake Jetson.GPIO for several pins: hardware PWM objects per pin, and a log of output() calls."""
+    BOARD, OUT, LOW, HIGH = "BOARD", "OUT", 0, 1
+
+    def __init__(self):
+        self.pwms, self.setup_calls, self.cleaned, self.outputs = {}, [], [], []
+
+    def setmode(self, mode):
+        self.mode = mode
+
+    def setup(self, pin, direction, initial=None):
+        self.setup_calls.append(pin)
+
+    def PWM(self, pin, freq):
+        assert freq == 50 and pin in (15, 32, 33), f"pin {pin} has no hardware PWM"
+        return self.pwms.setdefault(pin, FakePwm())
+
+    def output(self, pin, value):
+        self.outputs.append((time.perf_counter(), pin, value))
+
+    def cleanup(self, pin=None):
+        self.cleaned.append(pin)
+
+
+def high_pulses(gpio, pin):
+    """Lengths in ms of the HIGH pulses sent on pin."""
+    out, start = [], None
+    for t, p, v in gpio.outputs:
+        if p != pin:
+            continue
+        if v == gpio.HIGH:
+            start = t
+        elif start is not None:
+            out.append(1000 * (t - start))
+            start = None
+    return out
+
+
+def test_soft_pwm_sends_servo_pulses_and_stops_at_duty_zero():
+    gpio = MultiGpio()
+    pwm = SoftPwm(gpio, 31, 50)
+    pwm.start(7.5)                         # 1.5 ms pulse every 20 ms
+    time.sleep(0.25)
+    pwm.ChangeDutyCycle(0)
+    time.sleep(0.05)
+    n = len(high_pulses(gpio, 31))
+    time.sleep(0.1)
+    pwm.stop()
+    pulses = high_pulses(gpio, 31)
+    assert 8 <= n <= 14, n                 # ~12 frames in 0.25 s
+    assert len(pulses) == n                # none after duty 0
+    assert 1.4 <= sorted(pulses)[len(pulses) // 2] <= 2.5   # median pulse near 1.5 ms (sleep overshoots a bit)
+    assert gpio.outputs[-1][1:] == (31, gpio.LOW)
+
+
+def test_default_pins_are_all_hardware_pwm():
+    gpio = MultiGpio()
+    lids = make_lid(servo_cfg(), gpio).start()       # default pins: recycle 33, landfill 15, compost 32
+    try:
+        assert set(gpio.pwms) == {33, 15, 32} and not any(l.software for l in lids.lids.values())
+        assert lids.open_lid("L") and wait_event(lids) == [["EVT", "CLOSED", "L", "CYCLE"]]
+        assert TOP in gpio.pwms[15].duties and gpio.pwms[32].duties == [REST] and gpio.pwms[33].duties == [REST]
+        assert lids.open_lid("C") and wait_event(lids) == [["EVT", "CLOSED", "C", "CYCLE"]]
+        assert TOP in gpio.pwms[32].duties
+    finally:
+        lids.stop()
+    assert sorted(gpio.cleaned) == [15, 32, 33]
+
+
+def test_pins_without_hardware_pwm_get_software_pwm():
+    gpio = MultiGpio()
+    cfg = servo_cfg(pins={"R": 33, "L": 31, "C": 29})
+    lids = make_lid(cfg, gpio)
+    assert isinstance(lids, ServoLids)
+    lids.start()
+    try:
+        assert sorted(gpio.setup_calls) == [29, 31, 33]
+        assert not lids.lids["R"].software and lids.lids["L"].software and lids.lids["C"].software
+        assert set(gpio.pwms) == {33}       # only pin 33 used Jetson.GPIO's hardware PWM
+        before = len(high_pulses(gpio, 31))
+        assert lids.open_lid("L")
+        assert wait_event(lids) == [["EVT", "CLOSED", "L", "CYCLE"]]
+        assert len(high_pulses(gpio, 31)) > before + 5     # the landfill servo moved
+        assert gpio.pwms[33].duties == [REST]               # the recycle servo didn't
+        assert lids.open_lid("C") and wait_event(lids) == [["EVT", "CLOSED", "C", "CYCLE"]]
+        assert lids.open_lid("R") and wait_event(lids) == [["EVT", "CLOSED", "R", "CYCLE"]]
+        assert TOP in gpio.pwms[33].duties
+    finally:
+        lids.stop()
+    assert sorted(gpio.cleaned) == [29, 31, 33]
+
+
+def test_bins_without_a_servo_report_closed_and_single_pin_config_still_works():
+    gpio = MultiGpio()
+    lids = make_lid(servo_cfg(pins={"R": 33}), gpio).start()
+    try:
+        assert lids.open_lid("C") and wait_event(lids) == [["EVT", "CLOSED", "C", "NOLID"]]
+    finally:
+        lids.stop()
+    single = make_lid(servo_cfg(pins={}), FakeGpio())
+    assert isinstance(single, ServoLid) and single.pin == 33
+
+
+def test_default_config_has_one_servo_per_bin():
+    assert DEFAULTS["servo"]["pins"] == {"R": 33, "L": 15, "C": 32}

@@ -8,6 +8,11 @@ tools/servo_direct.py. Other bins have no lid, so they report CLOSED at once.
 
 PWM setup (jetson-io, the pin 33 50 Hz overlay, wiring) is described in
 tools/servo_direct.py.
+
+One servo per bin: make_lid(cfg) with servo.pins, e.g. {R: 33, L: 15, C: 32}, gives a ServoLids
+that runs each bin's own servo. Only pins 15, 32 and 33 have hardware PWM on the Orin Nano; any
+other pin gets software PWM (SoftPwm): pulses timed by a thread, a little jittery, so the pulses
+stop once the lid is back at rest and the servo doesn't buzz.
 """
 from __future__ import annotations
 
@@ -21,6 +26,45 @@ from typing import List, Optional
 log = logging.getLogger("biotag.servo")
 
 PERIOD_US = 20000  # 50 Hz servo frame
+HARDWARE_PWM_PINS = {15, 32, 33}   # Jetson Orin Nano 40-pin header (pwm1, pwm7, pwm5)
+
+
+class SoftPwm:
+    """Servo pulses on a plain GPIO pin, same calls as Jetson.GPIO.PWM. Duty 0 = no pulses."""
+
+    def __init__(self, gpio, pin: int, freq: int):
+        self._g, self.pin, self.period = gpio, pin, 1.0 / freq
+        self._duty = 0.0
+        self._run = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+
+    def start(self, duty: float) -> None:
+        self._duty = duty
+        self._run.set()
+        self._thread = threading.Thread(target=self._loop, name=f"softpwm-{self.pin}", daemon=True)
+        self._thread.start()
+
+    def ChangeDutyCycle(self, duty: float) -> None:
+        self._duty = duty
+
+    def stop(self) -> None:
+        self._run.clear()
+        if self._thread:
+            self._thread.join(timeout=1)
+        self._g.output(self.pin, self._g.LOW)
+
+    def _loop(self) -> None:
+        g, nxt = self._g, time.perf_counter()
+        while self._run.is_set():
+            high = self.period * self._duty / 100.0
+            if high > 0:
+                g.output(self.pin, g.HIGH)
+                time.sleep(high)
+                g.output(self.pin, g.LOW)
+            nxt += self.period
+            time.sleep(max(0.0, nxt - time.perf_counter()))
+            if time.perf_counter() - nxt > self.period:   # fell behind (busy CPU): don't burst to catch up
+                nxt = time.perf_counter()
 
 
 def duty_for(angle: float, min_us: int, max_us: int) -> float:
@@ -31,7 +75,7 @@ def duty_for(angle: float, min_us: int, max_us: int) -> float:
 
 
 class ServoLid:
-    def __init__(self, cfg: dict, gpio=None):
+    def __init__(self, cfg: dict, gpio=None, events=None):
         self.pin = int(cfg["pin"])
         self.bins = {b.upper() for b in cfg["bins"]}
         self.rest = float(cfg["rest_deg"])
@@ -39,6 +83,8 @@ class ServoLid:
         self.hold_s = float(cfg["hold_s"])
         self.step_s = float(cfg["step_ms"]) / 1000.0
         self.min_us, self.max_us = int(cfg["min_us"]), int(cfg["max_us"])
+        mode = cfg.get("pwm", "auto")         # auto | hardware | software
+        self.software = mode == "software" or (mode == "auto" and self.pin not in HARDWARE_PWM_PINS)
         if cfg.get("reverse", False):           # same as servo_direct.py --reverse
             self.min_us, self.max_us = self.max_us, self.min_us
         self._gpio = gpio
@@ -47,7 +93,7 @@ class ServoLid:
         self._lock = threading.Lock()          # one cycle at a time
         self._abort = threading.Event()
         self._thread: Optional[threading.Thread] = None
-        self.events: "queue.Queue[List[str]]" = queue.Queue()
+        self.events: "queue.Queue[List[str]]" = events if events is not None else queue.Queue()
         self.connected = False
 
     # ---- lifecycle (same shape as Esp32Link) ----------------------------
@@ -62,13 +108,27 @@ class ServoLid:
         g = self._gpio
         g.setmode(g.BOARD)
         g.setup(self.pin, g.OUT, initial=g.LOW)
+        if self.software:
+            self._pwm = SoftPwm(g, self.pin, 1_000_000 // PERIOD_US)
+            self._pwm.start(self._duty(self.rest))
+            time.sleep(0.5)                    # move to rest, then stop the pulses
+            self._pwm.ChangeDutyCycle(0)
+            self._angle = self.rest
+            self.connected = True
+            log.info("servo lid on pin %d (software PWM) for bins %s (%.0f -> %.0f deg)",
+                     self.pin, ",".join(sorted(self.bins)), self.rest, self.open)
+            return self
         self._pwm = g.PWM(self.pin, 1_000_000 // PERIOD_US)
         try:
             self._pwm.start(self._duty(self.rest))
         except OSError as exc:
             if exc.errno != errno.EINVAL:
                 raise
-            g.cleanup()
+            g.cleanup(self.pin)
+            if self.pin != 33:
+                raise SystemExit(
+                    f"Servo PWM on pin {self.pin} refused 50 Hz (EINVAL). Enable its PWM with jetson-io "
+                    f"(pin 15 = pwm1, 32 = pwm7, 33 = pwm5) and reboot: see jetson/tools/servo_direct.py.") from exc
             raise SystemExit(
                 f"Servo PWM on pin {self.pin} refused 50 Hz (EINVAL). On pin 33 this means the "
                 "biotag-pwm5-50hz overlay isn't loaded; re-running jetson-io removes it from "
@@ -88,7 +148,7 @@ class ServoLid:
             self._pwm.stop()
             self._pwm = None
         if self._gpio is not None and self.connected:
-            self._gpio.cleanup()
+            self._gpio.cleanup(self.pin)          # only this pin: the other bins' servos keep theirs
         self.connected = False
 
     def wait_connected(self, timeout: float = 0.0) -> bool:
@@ -116,6 +176,9 @@ class ServoLid:
         if self._pwm is not None:
             with self._lock:
                 self._sweep(self.rest, abortable=False)
+                if self.software:
+                    time.sleep(0.3)
+                    self._pwm.ChangeDutyCycle(0)
         return True
 
     def poll_events(self) -> List[List[str]]:
@@ -137,6 +200,8 @@ class ServoLid:
             self._abort.wait(self.hold_s)
             self._sweep(self.rest, abortable=False)
             time.sleep(0.3)                    # let it settle before the next item
+            if self.software:
+                self._pwm.ChangeDutyCycle(0)   # software pulses jitter: stop them while it rests
         self.events.put(["EVT", "CLOSED", bin_id, "CYCLE"])
 
     def _sweep(self, target: float, abortable: bool = True) -> None:
@@ -154,3 +219,58 @@ class ServoLid:
             time.sleep(self.step_s)
         self._angle = target
         self._pwm.ChangeDutyCycle(self._duty(target))
+
+
+class ServoLids:
+    """One ServoLid per bin, same calls as a single ServoLid. A bin with no servo reports CLOSED at once."""
+
+    def __init__(self, cfg: dict, gpio=None):
+        self.events: "queue.Queue[List[str]]" = queue.Queue()
+        self.lids = {str(b).upper(): ServoLid(dict(cfg, pin=int(pin), bins=[b]), gpio, self.events)
+                     for b, pin in cfg["pins"].items()}
+        self.bins = set(self.lids)
+        self.connected = False
+
+    def start(self) -> "ServoLids":
+        for lid in self.lids.values():
+            lid.start()
+        self.connected = True
+        return self
+
+    def stop(self) -> None:
+        for lid in self.lids.values():
+            lid.stop()
+        self.connected = False
+
+    def wait_connected(self, timeout: float = 0.0) -> bool:
+        return self.connected
+
+    def open_lid(self, bin_id: str, timeout_ms: int = 0) -> bool:
+        lid = self.lids.get(bin_id.upper())
+        if lid is None:
+            self.events.put(["EVT", "CLOSED", bin_id.upper(), "NOLID"])
+            return True
+        return lid.open_lid(bin_id, timeout_ms)
+
+    def close_lid(self, bin_id: str = "A") -> bool:
+        for b, lid in self.lids.items():
+            if bin_id.upper() in ("A", b):
+                lid.close_lid(b)
+        return True
+
+    def poll_events(self) -> List[List[str]]:
+        out = []
+        while True:
+            try:
+                out.append(self.events.get_nowait())
+            except queue.Empty:
+                return out
+
+    def describe(self) -> str:
+        return ", ".join(f"{b} pin {lid.pin}{' (software PWM)' if lid.software else ''}"
+                         for b, lid in self.lids.items())
+
+
+def make_lid(cfg: dict, gpio=None):
+    """ServoLids when cfg has pins (one servo per bin), else a single ServoLid on cfg["pin"]."""
+    return ServoLids(cfg, gpio) if cfg.get("pins") else ServoLid(cfg, gpio)

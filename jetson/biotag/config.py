@@ -31,8 +31,10 @@ DEFAULTS = {
         "heartbeat_s": 2.0,
     },
     "servo": {                    # used when link.type is "servo"
-        "pin": 33,                # BOARD pin with PWM enabled (15, 32 or 33)
-        "bins": ["R"],            # bins that have a lid on this servo
+        "pins": {"R": 33, "L": 15, "C": 32},   # one servo per bin (BOARD pins). 15/32/33 have hardware
+                                  # PWM; others get software PWM. Empty -> one servo on pin, for bins
+        "pin": 33,                # single-servo setup: BOARD pin with PWM enabled (15, 32 or 33)
+        "bins": ["R"],            # single-servo setup: bins that have a lid on this servo
         "rest_deg": 90,
         "turn_deg": 50,           # cycle is 90 -> 140 -> 90, same as tools/servo_direct.py
         "hold_s": 2.0,            # time the lid stays open
@@ -98,7 +100,7 @@ DEFAULTS = {
 def _merge(base: dict, extra: dict) -> dict:
     for key, value in extra.items():
         if isinstance(value, dict) and isinstance(base.get(key), dict) and key not in (
-            "label_map", "local_overrides"
+            "label_map", "local_overrides", "pins"   # pins: the file's list replaces the default one
         ):
             _merge(base[key], value)
         else:

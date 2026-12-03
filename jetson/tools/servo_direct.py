@@ -12,8 +12,9 @@ Setup once (Jetson Orin Nano, JetPack 5/6):
   1. pip install Jetson.GPIO   (preinstalled on most JetPack images)
   2. sudo /opt/nvidia/jetson-io/jetson-io.py
        -> Configure Jetson 40pin Header -> Configure header pins manually
-       -> enable the pwm on your pin (pin 33 = pwm5, 32 = pwm7, 15 = pwm1), save, reboot
-     or non-interactively: sudo /opt/nvidia/jetson-io/config-by-function.py -o dt pwm5
+       -> enable the pwm on your pins (pin 33 = pwm5, 32 = pwm7, 15 = pwm1), save, reboot
+          The bin uses all three: recycle 33, landfill 15, compost 32.
+     or non-interactively: sudo /opt/nvidia/jetson-io/config-by-function.py -o dt pwm1 pwm5 pwm7
      (-o dtbo only writes the file and does not apply it at boot)
   3. Pin 33 only: pwm5 runs from a 408 MHz clock by default and can't go below ~195 Hz,
      so pwm.start() fails with "OSError: [Errno 22] Invalid argument" at 50 Hz.
