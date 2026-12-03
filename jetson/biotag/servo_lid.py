@@ -232,8 +232,18 @@ class ServoLids:
         self.connected = False
 
     def start(self) -> "ServoLids":
-        for lid in self.lids.values():
-            lid.start()
+        """Start every bin's servo. One that fails (PWM not enabled on its pin...) is left out with a
+        warning, so the bin keeps sorting and the other lids still open."""
+        self.failed = {}
+        for b, lid in list(self.lids.items()):
+            try:
+                lid.start()
+            except (SystemExit, OSError, ValueError, RuntimeError) as exc:
+                self.failed[b] = f"pin {lid.pin}: {exc}"
+                log.warning("no lid servo for bin %s: pin %d failed: %s", b, lid.pin, exc)
+                print(f"[servo] bin {b} has no lid: pin {lid.pin} failed: {exc}", flush=True)
+                del self.lids[b]
+        self.bins = set(self.lids)
         self.connected = True
         return self
 

@@ -246,3 +246,27 @@ def test_bins_without_a_servo_report_closed_and_single_pin_config_still_works():
 
 def test_default_config_has_one_servo_per_bin():
     assert DEFAULTS["servo"]["pins"] == {"R": 33, "L": 15, "C": 32}
+
+
+class BrokenPinGpio(MultiGpio):
+    """Pin 15's PWM isn't enabled: starting it fails with EINVAL, like on a Jetson without pwm1."""
+
+    def PWM(self, pin, freq):
+        pwm = super().PWM(pin, freq)
+        if pin == 15:
+            def refuse(duty):
+                raise OSError(22, "Invalid argument")
+            pwm.start = refuse
+        return pwm
+
+
+def test_a_servo_that_fails_to_start_is_skipped_and_the_others_still_work():
+    gpio = BrokenPinGpio()
+    lids = make_lid(servo_cfg(), gpio).start()
+    try:
+        assert set(lids.lids) == {"R", "C"} and lids.bins == {"R", "C"} and "L" in lids.failed
+        assert "pin 15" in lids.failed["L"]
+        assert lids.open_lid("L") and wait_event(lids) == [["EVT", "CLOSED", "L", "NOLID"]]
+        assert lids.open_lid("R") and wait_event(lids) == [["EVT", "CLOSED", "R", "CYCLE"]]
+    finally:
+        lids.stop()
