@@ -6,7 +6,9 @@ Pipeline per frame:
   camera -> YOLO26 detector (find tag + condition)
          -> try to decode the tag (QR / Data Matrix)     -> "TAG" decision
          -> else small classifier reads the tag crop     -> "AI" decision
-         -> no tag at all: item classifier looks at the whole frame -> "ITEM" decision
+         -> tag unreadable or no tag, but an item is there: ask GreenPT once per item -> "GREENPT"
+            (in the background; needs a GreenPT key, see app/greenpt.py; --no-greenpt turns it off)
+         -> GreenPT off, failed or unsure: item classifier looks at the whole frame -> "ITEM" decision
                                                          (or "empty": nothing to sort)
          -> else / low confidence                        -> LANDFILL ("when in doubt, throw it out")
   -> show everything on the screen
@@ -35,6 +37,7 @@ import json
 import sys
 import time
 from collections import Counter, deque
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
@@ -42,6 +45,7 @@ import cv2
 from ultralytics import YOLO
 
 from bin_screen import draw  # the live screen (layout from the Figma design "BioTag Bin Screen")
+import greenpt as greenpt_api
 
 try:  # second QR decoder, much better on blurry or stained tags (needs libzbar0)
     from pyzbar import pyzbar as _zbar
@@ -333,6 +337,68 @@ def boxed_decision(items, tag_decision):
     return (it["bin"], it["src"], it["conf"], "no_tag", 0.0, ""), False
 
 
+class GreenPTStep:
+    """Ask GreenPT once per item, in the background, when the local models can't read a sticker.
+
+    GreenPT takes a second or more and costs money, so it can't run on every frame like the local models.
+    The first frame that needs it is sent; until the answer comes back the bin waits (nothing is sorted).
+    No key, an error, a timeout, a low confidence or the hourly cap: the local decision is used instead.
+    """
+
+    def __init__(self, args):
+        self.args, self.client, self.pool = args, None, None
+        self.sent = deque()          # times of recent requests, for --greenpt-hour
+        self.reset()
+        if args.no_greenpt:
+            return
+        key = greenpt_api.find_key()
+        if not key:
+            print("[greenpt] off: set GREENPT_API_KEY or put the key in capture_app/.greenpt_key")
+            return
+        self.client = greenpt_api.GreenPT(key, args.greenpt_model, args.greenpt_url, timeout=args.greenpt_timeout)
+        self.pool = ThreadPoolExecutor(1, thread_name_prefix="greenpt")
+        print(f"[greenpt] on: {args.greenpt_model} for items the sticker AI can't read "
+              "(camera frames are sent to GreenPT)")
+
+    def reset(self):
+        """Forget the current item (it was sorted, or it left the view)."""
+        self.job, self.started, self.answer = None, 0.0, None   # answer: dict, or False = use the local models
+
+    def step(self, decision, frame, now, may_ask=True):
+        """(decision, waiting). Replaces a fallback decision (item AI / unsure) with GreenPT's answer.
+
+        may_ask=False (the item was already sorted): keep using the answer, but don't send a new request.
+        """
+        if self.client is None or decision is None or decision[1] not in ("ITEM", "UNSURE"):
+            return decision, False
+        if self.job is None and self.answer is None and may_ask:
+            while self.sent and now - self.sent[0] > 3600:
+                self.sent.popleft()
+            if len(self.sent) >= self.args.greenpt_hour:
+                print("[greenpt] hourly limit reached, using the local models")
+                self.answer = False
+            else:
+                self.sent.append(now)
+                self.job, self.started = self.pool.submit(self.client.classify_image, frame.copy()), now
+        if self.job is not None:
+            if self.job.done():
+                a = self.job.result()
+                self.job = None
+                ok = bool(a) and a["confidence"] >= self.args.greenpt_conf
+                self.answer = a if ok else False
+                print(f"[greenpt] {a['bin']} ({a['item']}, {a['confidence']:.2f})" + ("" if ok else ": too unsure")
+                      if a else "[greenpt] no answer, using the local models")
+            elif now - self.started > self.args.greenpt_timeout + 2:
+                print("[greenpt] timed out, using the local models")
+                self.job, self.answer = None, False
+            else:
+                return None, True
+        if self.answer:
+            a = self.answer
+            return (a["bin"], "GREENPT", a["confidence"], decision[3], decision[4], a["item"]), False
+        return decision, False
+
+
 # -------------------------------------------------------------------- main
 def main():
     ap = argparse.ArgumentParser()
@@ -363,6 +429,12 @@ def main():
                     help="also box each item with this detector (yolo26s.pt / .engine, or our own) and pick a bin per box; "
                          "sorts only when everything in view goes in the same bin")
     ap.add_argument("--item-box-conf", type=float, default=0.40, help="--item-boxes: confidence needed to box an item")
+    ap.add_argument("--no-greenpt", action="store_true", help="never ask GreenPT (items are judged on the Jetson only)")
+    ap.add_argument("--greenpt-model", default=greenpt_api.DEFAULT_MODEL, help="GreenPT vision model")
+    ap.add_argument("--greenpt-url", default=greenpt_api.DEFAULT_URL)
+    ap.add_argument("--greenpt-timeout", type=float, default=8.0, help="seconds to wait for GreenPT before using the local models")
+    ap.add_argument("--greenpt-conf", type=float, default=0.50, help="GreenPT confidence needed to use its answer")
+    ap.add_argument("--greenpt-hour", type=int, default=120, help="most GreenPT requests per hour (cost guard)")
     ap.add_argument("--stable", type=int, default=5, help="frames a decision must hold before sorting")
     ap.add_argument("--no-decode", action="store_true", help="skip QR decoding, always use the classifier")
     ap.add_argument("--serial", default=None, help="ESP32 port, e.g. /dev/ttyUSB0 or /dev/ttyACM0")
@@ -384,6 +456,7 @@ def main():
     codes = load_rcycl_codes(args.codes)
     item = load_item_model(args)
     box_model, box_keep = load_item_boxes(args, item)
+    gpt = GreenPTStep(args)
     qr = cv2.QRCodeDetector()
     ser = Serial(args.serial, args.baud)
     lid = make_servo(args) if args.servo else None
@@ -474,6 +547,9 @@ def main():
         # ---- decide when to actually sort
         now = time.time()
         commit = None
+        waiting = False
+        if not args.trigger:               # an item the local models can't read: GreenPT comes next
+            decision, waiting = gpt.step(decision, frame, now, may_ask=armed)
         if args.trigger:
             if ser.beam_broken():
                 trigger_until, trigger_votes = now + 0.6, []
@@ -498,8 +574,8 @@ def main():
                 new_code = bool(decision[5]) and last is not None and decision[5] != last[5]
                 if steady and (armed or new_code or other_frames >= 2 * args.stable):
                     commit, armed, other_frames = decision, False, 0
-            elif mixed:                    # items for different bins: not empty, but nothing to sort yet
-                empty_frames = other_frames = 0
+            elif mixed or waiting:         # items for different bins, or waiting for GreenPT: not empty,
+                empty_frames = other_frames = 0  # but nothing to sort yet
                 history.clear()
             else:
                 empty_frames += 1
@@ -507,9 +583,12 @@ def main():
                 history.clear()
                 if empty_frames >= 8:
                     armed = True
+                    gpt.reset()
 
         if commit:
             last = commit
+            if commit[1] != "GREENPT":     # a different item: its own GreenPT answer, if it needs one
+                gpt.reset()
             b, src, conf, cond, dconf, payload = commit
             counts[b] += 1
             ser.send_bin(b, counts)
@@ -522,17 +601,23 @@ def main():
             state["banner_sub"] = {"TAG": "Read from BioTag", "AI": "Read by AI (tag unreadable)",
                                    "UNSURE": "Unsure: when in doubt, landfill",
                                    "ITEM": "No tag: AI looked at the item",
+                                   "GREENPT": "GreenPT identified the item",
                                    "NO_TAG": "No tag found"}.get(src, src)
             banner_until = now + 2.0
             print(f"[sorted] {b:<9} via {src:<6} conf={conf:.2f} tag={cond}")
         elif now > banner_until and armed:  # not armed = the sorted item is still there, keep showing its bin
             state.pop("banner_bin", None)
-            state["banner_sub"] = "Place an item under the camera"
+            state["banner_sub"] = "Asking GreenPT about this item" if waiting else "Place an item under the camera"
 
         if decision:
             b, src, conf, cond, dconf, payload = decision
-            read_by = {"TAG": "BioTag", "AI": "Sticker AI", "ITEM": "Item AI", "UNSURE": "Unsure"}.get(src, src)
-            if cond == "no_tag":
+            read_by = {"TAG": "BioTag", "AI": "Sticker AI", "ITEM": "Item AI", "UNSURE": "Unsure",
+                       "GREENPT": "GreenPT"}.get(src, src)
+            if src == "GREENPT":           # payload holds the item GreenPT named
+                state["info"] = (["BioTag: None in view"] if cond == "no_tag" else
+                                 [f"Tag found: {dconf:.0%}", "Tag read: Unsure"]) \
+                                + ["Read by: GreenPT", f"Item: {payload or '?'}", f"Bin guess: {b.capitalize()} {conf:.0%}"]
+            elif cond == "no_tag":
                 state["info"] = ["BioTag: None in view", "Read by: Item AI", f"Bin guess: {b.capitalize()} {conf:.0%}"]
             else:
                 state["info"] = [f"Tag found: {dconf:.0%}", f"Condition: {cond.replace('biotag_', '').capitalize()}",
@@ -540,6 +625,8 @@ def main():
                                 + ([f"Code: {payload}"] if payload else [])
         elif mixed:
             state["info"] = ["Items: Different bins", "Tip: One at a time, please"]
+        elif waiting:
+            state["info"] = ["Item: In view", "Read by: GreenPT", "GreenPT: Asking..."]
         else:
             state["info"] = ["BioTag: None in view"]
 
