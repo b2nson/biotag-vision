@@ -10,6 +10,7 @@ used by the other bin app's screen, jetson/biotag/display.py.
   state["banner_bin"]  bin just sorted (shows the colored result card), or absent for "Ready"
   state["banner_sub"]  line under the big word
   state["info"]        detail rows, "Label: value" strings
+  state["reason"]      GreenPT's one-sentence reason, shown under the details (optional)
 """
 from __future__ import annotations
 
@@ -291,6 +292,27 @@ def details(canvas, txt, y, rows, heading="DETAILS", max_rows=6):
     return y
 
 
+def paragraph(canvas, txt, y, bottom, heading, text, size=14, line_h=20):
+    """An overline, then text wrapped to the panel width in as many lines as fit above bottom
+    (the last line that fits ends in "..." when the text is longer)."""
+    px = PANEL_X
+    if y + 9 + 4 + line_h > bottom:
+        return y
+    txt.add(px, y, heading, "semibold", 12, C["muted"], tracking=0.10)
+    y += 9 + 8
+    words = text.split()
+    while words and y + line_h <= bottom:
+        last = y + 2 * line_h > bottom
+        n = len(words)
+        while n > 1 and txt.width(" ".join(words[:n]), "medium", size) > PANEL_W:
+            n -= 1
+        line = " ".join(words if last else words[:n])
+        txt.add(px, y, txt.fit(line, "medium", size, PANEL_W), "medium", size, C["text"])
+        words = [] if last else words[n:]
+        y += line_h
+    return y
+
+
 def dot_rows(canvas, txt, y, rows):
     """Rows of colored dot + name + value on the right, 32 px apart: (color, name, value)."""
     px, right = PANEL_X, PANEL_X + PANEL_W
@@ -361,7 +383,9 @@ def draw(frame, dets, state, counts, fps, canvas_size=(W, H), items=()):
         y = result_card(canvas, txt, y, bin_color(cur), "PUT IT IN", cur.upper(), sub)
     else:
         y = result_card(canvas, txt, y, None, "WAITING", "Ready", sub)
-    details(canvas, txt, y, [_split(line) for line in state.get("info", [])])
+    y = details(canvas, txt, y, [_split(line) for line in state.get("info", [])])
+    if state.get("reason"):
+        paragraph(canvas, txt, y + 12, bottom_top(3, bar=True) - 16, "WHY", state["reason"])
 
     y = bottom_top(3, bar=True)                   # session counts, pinned to the bottom
     total = sum(counts.get(b, 0) for b in BINS)
