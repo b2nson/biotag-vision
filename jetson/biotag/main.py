@@ -3,7 +3,7 @@
     python3 -m biotag.main --config config.yaml
     python3 -m biotag.main --camera zed
     python3 -m biotag.main --camera mock --no-link --headless     (desk test)
-    sudo python3 -m biotag.main --link servo     (Pi Camera + lid servos on pins 33/15/32, no ESP32)
+    sudo python3 -m biotag.main --link servo     (Pi Camera + lid servos on pins 33/15/31, no ESP32)
 
 States:  IDLE -> (decision) -> OPEN -> (lid reports closed) -> COOLDOWN -> IDLE
 """
