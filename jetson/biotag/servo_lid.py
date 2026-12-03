@@ -127,8 +127,9 @@ class ServoLid:
             g.cleanup(self.pin)
             if self.pin != 33:
                 raise SystemExit(
-                    f"Servo PWM on pin {self.pin} refused 50 Hz (EINVAL). Enable its PWM with jetson-io "
-                    f"(pin 15 = pwm1, 32 = pwm7, 33 = pwm5) and reboot: see jetson/tools/servo_direct.py.") from exc
+                    f"Servo PWM on pin {self.pin} refused 50 Hz (EINVAL): its PWM clock is too fast for 50 Hz. "
+                    "Install jetson/dt/biotag-pwm-50hz.dtbo (pins 15, 32 and 33) in place of biotag-pwm5-50hz.dtbo "
+                    "on the OVERLAYS line of /boot/extlinux/extlinux.conf and reboot: see jetson/dt/biotag-pwm-50hz.dts.") from exc
             raise SystemExit(
                 f"Servo PWM on pin {self.pin} refused 50 Hz (EINVAL). On pin 33 this means the "
                 "biotag-pwm5-50hz overlay isn't loaded; re-running jetson-io removes it from "

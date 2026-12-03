@@ -16,10 +16,11 @@ Setup once (Jetson Orin Nano, JetPack 5/6):
           The bin uses all three: recycle 33, landfill 15, compost 32.
      or non-interactively: sudo /opt/nvidia/jetson-io/config-by-function.py -o dt pwm1 pwm5 pwm7
      (-o dtbo only writes the file and does not apply it at boot)
-  3. Pin 33 only: pwm5 runs from a 408 MHz clock by default and can't go below ~195 Hz,
-     so pwm.start() fails with "OSError: [Errno 22] Invalid argument" at 50 Hz.
-     Install dt/biotag-pwm5-50hz.dtbo (see dt/biotag-pwm5-50hz.dts) to move it to the
-     19.2 MHz clock, then reboot. Duty resolution is 8 bits, so ~7 degree steps at 50 Hz.
+  3. pwm5 (pin 33), pwm1 (pin 15) and pwm7 (pin 32) run from a 408 MHz clock by default and
+     can't go below ~195 Hz, so pwm.start() fails with "OSError: [Errno 22] Invalid argument"
+     at 50 Hz. Install dt/biotag-pwm-50hz.dtbo (all three pins, see dt/biotag-pwm-50hz.dts;
+     dt/biotag-pwm5-50hz.dtbo is pin 33 only) to move them to the 19.2 MHz clock, then reboot.
+     Duty resolution is 8 bits, so ~7 degree steps at 50 Hz.
   4. Wiring:
        servo signal (orange/yellow) -> header pin 33
        servo + (red)                -> external 5-6 V supply, NOT the Jetson's 5 V pin
