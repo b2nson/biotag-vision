@@ -136,6 +136,15 @@ def find_usb_camera():
     return None
 
 
+def _first_frames(cap, tries=10):
+    """True once the camera hands over a frame. Webcams can need a moment after opening."""
+    for _ in range(tries):
+        if cap.isOpened() and cap.read()[0]:
+            return True
+        time.sleep(0.1)
+    return False
+
+
 def open_source(src, width, height, fps, flip=0):
     if is_csi(src):
         sensor_id = int(src.split(":", 1)[1]) if ":" in src else 0
@@ -148,12 +157,23 @@ def open_source(src, width, height, fps, flip=0):
         print(f"USB webcam: {dev}")
         src = dev
     if src.isdigit() or src.startswith("/dev/video"):
-        cap = cv2.VideoCapture(int(src) if src.isdigit() else src, cv2.CAP_V4L2)
+        dev = int(src) if src.isdigit() else src
+        cap = cv2.VideoCapture(dev, cv2.CAP_V4L2)
         cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))  # Arducam USB: MJPG for full fps
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
         cap.set(cv2.CAP_PROP_FPS, fps)
         cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        if not _first_frames(cap):
+            # Some webcams (e.g. a Logitech BRIO) send nothing in a mode they don't really support:
+            # open again with the camera's own default mode.
+            print(f"[camera] no frames at {width}x{height} {fps} fps MJPG; trying the camera's default mode")
+            cap.release()
+            cap = cv2.VideoCapture(dev, cv2.CAP_V4L2)
+            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            _first_frames(cap)
+        print(f"[camera] {src}: {int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))}x{int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))} "
+              f"at {cap.get(cv2.CAP_PROP_FPS):.0f} fps")
         return cap, False
     p = Path(src)
     if p.suffix.lower() in {".jpg", ".jpeg", ".png", ".bmp"}:
@@ -599,15 +619,21 @@ def main():
     trigger_until = 0.0
     trigger_votes = []
     t_prev, fps, n = time.time(), 0.0, 0
+    missed = 0            # live camera: frames in a row that didn't arrive
 
     while True:
         frame = cap.copy() if still else cap.read()[1]
         if frame is None:
             if isinstance(args.source, str) and Path(args.source).is_file():
                 break  # end of a test video
+            missed += 1
+            if missed < 30:  # a dropped frame or two (USB hiccup) isn't worth restarting the bin for
+                time.sleep(0.05)
+                continue
             # A live camera that stops sending frames is a failure, not a clean exit, so the
             # biotag-bin service (Restart=on-failure) starts the bin again.
             raise SystemExit(f"camera {args.source} stopped sending frames after {n} frames")
+        missed = 0
         n += 1
 
         # ---- detect
