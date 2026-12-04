@@ -27,9 +27,9 @@ link:
   baud: 115200
 
 servo:                 # used when link.type is servo
-  pins: {R: 33, L: 15, C: 31}   # one lid servo per bin (BOARD pins): recycle 33, landfill 15, compost 31.
-                       # 33 and 15 are hardware PWM pins; enable them with jetson-io (see tools/servo_direct.py).
-                       # 31 gets software PWM (pin 32 didn't reach its servo). pins: {} -> one servo on pin, for bins
+  pins: {R: 33, L: 15, C: 32}   # one lid servo per bin (BOARD pins): recycle 33, landfill 15, compost 32.
+                       # 33, 15 and 32 are hardware PWM pins; enable them with jetson-io (see tools/servo_direct.py).
+                       # Any other pin (e.g. 31) gets software PWM. pins: {} -> one servo on pin, for bins
   pin: 33
   bins: [R]
   rest_deg: 90

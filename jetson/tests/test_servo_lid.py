@@ -226,19 +226,18 @@ def test_soft_pwm_sends_servo_pulses_and_stops_at_duty_zero():
     assert gpio.outputs[-1][1:] == (31, gpio.LOW)
 
 
-def test_default_pins_recycle_33_landfill_15_hardware_compost_31_software():
+def test_default_pins_recycle_33_landfill_15_compost_32_all_hardware():
     gpio = MultiGpio()
-    lids = make_lid(servo_cfg(), gpio).start()       # default pins: recycle 33, landfill 15, compost 31
+    lids = make_lid(servo_cfg(), gpio).start()       # default pins: recycle 33, landfill 15, compost 32
     try:
-        assert set(gpio.pwms) == {33, 15} and lids.lids["C"].software and lids.lids["C"].pin == 31
+        assert set(gpio.pwms) == {33, 15, 32} and not any(l.software for l in lids.lids.values())
         assert lids.open_lid("L") and wait_event(lids) == [["EVT", "CLOSED", "L", "CYCLE"]]
         assert TOP in gpio.pwms[15].duties and gpio.pwms[33].duties == [REST]
-        before = len(high_pulses(gpio, 31))
         assert lids.open_lid("C") and wait_event(lids) == [["EVT", "CLOSED", "C", "CYCLE"]]
-        assert len(high_pulses(gpio, 31)) > before + 5
+        assert TOP in gpio.pwms[32].duties and gpio.pwms[33].duties == [REST]
     finally:
         lids.stop()
-    assert sorted(gpio.cleaned) == [15, 31, 33]
+    assert sorted(gpio.cleaned) == [15, 32, 33]
 
 
 def test_pins_without_hardware_pwm_get_software_pwm():
@@ -276,7 +275,7 @@ def test_bins_without_a_servo_report_closed_and_single_pin_config_still_works():
 
 
 def test_default_config_has_one_servo_per_bin():
-    assert DEFAULTS["servo"]["pins"] == {"R": 33, "L": 15, "C": 31}
+    assert DEFAULTS["servo"]["pins"] == {"R": 33, "L": 15, "C": 32}
 
 
 class BrokenPinGpio(MultiGpio):

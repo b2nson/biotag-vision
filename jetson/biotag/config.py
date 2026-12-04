@@ -31,7 +31,7 @@ DEFAULTS = {
         "heartbeat_s": 2.0,
     },
     "servo": {                    # used when link.type is "servo"
-        "pins": {"R": 33, "L": 15, "C": 31},   # one servo per bin (BOARD pins). 15/32/33 have hardware
+        "pins": {"R": 33, "L": 15, "C": 32},   # one servo per bin (BOARD pins). 15/32/33 have hardware
                                   # PWM; others get software PWM. Empty -> one servo on pin, for bins
         "pin": 33,                # single-servo setup: BOARD pin with PWM enabled (15, 32 or 33)
         "bins": ["R"],            # single-servo setup: bins that have a lid on this servo

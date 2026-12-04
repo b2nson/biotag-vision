@@ -22,7 +22,7 @@ Run (on the Jetson, after export_trt.py):
   python app/run_bin.py ... --source usb                     # first USB webcam, whatever /dev/videoN it got
   python app/run_bin.py ... --source csi                     # Pi Camera v2 (IMX219) on CAM0; csi:1 for CAM1
   python app/run_bin.py ... --source csi --flip 2            # camera mounted upside down
-  python app/run_bin.py ... --source csi --servo             # lid servos on Jetson pins 33/15/31, no ESP32
+  python app/run_bin.py ... --source csi --servo             # lid servos on Jetson pins 33/15/32, no ESP32
 Test on a laptop with the .pt files and a video/image instead of a camera:
   python app/run_bin.py --det models/biotag_det.pt --cls models/biotag_cls.pt --source test.mp4
 The item classifier (models/biotag_item.*, scripts/train_items.py) is picked up
@@ -66,12 +66,12 @@ TRASH_LIKE = {"bottle", "wine glass", "cup", "fork", "knife", "spoon", "bowl", "
 
 
 def parse_servo_pins(text):
-    """"recycle=33,landfill=15,compost=31" -> {"R": 33, "L": 15, "C": 31}."""
+    """"recycle=33,landfill=15,compost=32" -> {"R": 33, "L": 15, "C": 32}."""
     pins = {}
     for part in filter(None, (p.strip() for p in text.split(","))):
         name, _, pin = part.partition("=")
         if name not in BIN_TO_LETTER or not pin.isdigit():
-            raise SystemExit(f"--servo-pins: bad entry {part!r} (use e.g. recycle=33,landfill=15,compost=31)")
+            raise SystemExit(f"--servo-pins: bad entry {part!r} (use e.g. recycle=33,landfill=15,compost=32)")
         pins[BIN_TO_LETTER[name]] = int(pin)
     if len(set(pins.values())) < len(pins):
         raise SystemExit("--servo-pins: two bins on the same pin")
@@ -599,7 +599,7 @@ def main():
     ap.add_argument("--baud", type=int, default=115200)
     ap.add_argument("--servo", action="store_true",
                     help="cycle the sorted bin's lid servo on the Jetson's header pins (90 -> 140 -> 90)")
-    ap.add_argument("--servo-pins", default="recycle=33,landfill=15,compost=31",
+    ap.add_argument("--servo-pins", default="recycle=33,landfill=15,compost=32",
                     help="BOARD pin of each bin's servo; a bin left out has no lid. 15, 32 and 33 have hardware "
                          "PWM, other pins get software PWM")
     ap.add_argument("--trigger", action="store_true", help="decide only after the ESP32 sends 'B' (beam broken)")

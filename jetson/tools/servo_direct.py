@@ -13,8 +13,8 @@ Setup once (Jetson Orin Nano, JetPack 5/6):
   2. sudo /opt/nvidia/jetson-io/jetson-io.py
        -> Configure Jetson 40pin Header -> Configure header pins manually
        -> enable the pwm on your pins (pin 33 = pwm5, 32 = pwm7, 15 = pwm1), save, reboot
-          The bin uses 33 (recycle) and 15 (landfill). Compost is on pin 31, which has no
-          hardware PWM: this script drives it with software PWM (same as the bin).
+          The bin uses 33 (recycle), 15 (landfill) and 32 (compost). Pins without hardware
+          PWM (e.g. 31) are driven with software PWM (same as the bin).
      or non-interactively: sudo /opt/nvidia/jetson-io/config-by-function.py -o dt pwm1 pwm5 pwm7
      (-o dtbo only writes the file and does not apply it at boot)
   3. pwm5 (pin 33), pwm1 (pin 15) and pwm7 (pin 32) run from a 408 MHz clock by default and
@@ -56,7 +56,7 @@ def sweep(pwm, start: float, end: float, args) -> None:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--pin", type=int, default=33,
-                    help="BOARD pin: 15, 32 or 33 use hardware PWM, any other pin software PWM (e.g. 31 for compost)")
+                    help="BOARD pin: 15, 32 or 33 use hardware PWM, any other pin software PWM (e.g. 31)")
     ap.add_argument("--start", type=float, default=90, help="rest angle, degrees")
     ap.add_argument("--turn", type=float, default=50, help="how far to turn, degrees")
     ap.add_argument("--hold", type=float, default=2.0, help="seconds to stay turned")

@@ -9,7 +9,7 @@ tools/servo_direct.py. Other bins have no lid, so they report CLOSED at once.
 PWM setup (jetson-io, the pin 33 50 Hz overlay, wiring) is described in
 tools/servo_direct.py.
 
-One servo per bin: make_lid(cfg) with servo.pins, e.g. {R: 33, L: 15, C: 31}, gives a ServoLids
+One servo per bin: make_lid(cfg) with servo.pins, e.g. {R: 33, L: 15, C: 32}, gives a ServoLids
 that runs each bin's own servo. Only pins 15, 32 and 33 have hardware PWM on the Orin Nano; any
 other pin gets software PWM (SoftPwm): pulses timed by a thread, a little jittery, so the pulses
 stop once the lid is back at rest and the servo doesn't buzz.
