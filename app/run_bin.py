@@ -445,6 +445,46 @@ class GreenPTStep:
         return decision, False
 
 
+class SwapWatch:
+    """An item the stickers can't sort (item AI / unsure), swapped in without the view going empty.
+
+    GreenPT was only asked while `armed` (after an empty view), and its answer was reused for anything
+    unsure until the view went empty: a swapped-in item was sorted by the item AI alone, or by the last
+    item's GreenPT answer. This compares the raw local read with the raw read the last item was sorted
+    on; when it shows another bin for 2x --stable frames and --swap-secs, step() says to ask GreenPT again.
+    """
+
+    def __init__(self, stable, secs):
+        self.need, self.secs = 2 * stable, secs
+        self.last_raw = None      # local (pre-GreenPT) bin of the last sorted item
+        self.frames, self.since = 0, 0.0
+        self.asked = False        # GreenPT was asked about the swapped-in item
+
+    def committed(self, raw_bin):
+        """An item was sorted (or GreenPT said the swapped-in item goes in the same bin): track it."""
+        self.last_raw, self.frames, self.asked = raw_bin, 0, False
+
+    def step(self, raw, armed, now):
+        """True once per swap: forget GreenPT's old answer and ask it about the item in view."""
+        if armed or raw is None or raw[1] not in ("ITEM", "UNSURE") or self.last_raw is None:
+            self.frames = 0
+            if armed:
+                self.asked = False
+            return False
+        if raw[0] == self.last_raw:
+            self.frames, self.asked = 0, False
+            return False
+        if self.asked:
+            return False
+        if self.frames == 0:
+            self.since = now
+        self.frames += 1
+        if self.frames >= self.need and now - self.since >= self.secs:
+            self.asked = True
+            return True
+        return False
+
+
 class Feedback:
     """After a sort the AI made (anything but a QR code), ask "Is the AI right?" with Right / Wrong buttons.
 
@@ -618,6 +658,7 @@ def main():
     last = None           # ...or a new item replacing the last one: a different QR code, or a different
     other_frames = 0      # bin held for 2x --stable frames (other_frames counts those)
     other_since = 0.0     # ...and for --swap-secs (when the other bin was first seen)
+    swap = SwapWatch(args.stable, args.swap_secs)
     banner_until = 0.0
     trigger_until = 0.0
     trigger_votes = []
@@ -682,8 +723,14 @@ def main():
         now = time.time()
         commit = None
         waiting = False
+        raw = decision                     # the local read, before GreenPT replaces it
         if not args.trigger:               # an item the local models can't read: GreenPT comes next
-            decision, waiting = gpt.step(decision, frame, now, may_ask=armed)
+            if swap.step(raw, armed, now):
+                gpt.reset()
+                print("[greenpt] another item was swapped in, asking GreenPT about it")
+            decision, waiting = gpt.step(decision, frame, now, may_ask=armed or swap.asked)
+            if swap.asked and decision and decision[1] == "GREENPT" and last and decision[0] == last[0]:
+                swap.committed(raw[0])     # GreenPT: same bin as the last item, nothing new to sort
         if args.trigger:
             if ser.beam_broken():
                 trigger_until, trigger_votes = now + 0.6, []
@@ -713,6 +760,9 @@ def main():
                 # The item AI flips bins for a moment while a hand moves the item in or out of view; at 30 fps
                 # 2x --stable frames was only ~0.3 s, so it opened a second (wrong) lid. Hold for --swap-secs too.
                 swapped = other_frames >= 2 * args.stable and now - other_since >= args.swap_secs
+                # GreenPT answered for a swapped-in item (the swap already held for --swap-secs): sort it now
+                swapped = swapped or (swap.asked and decision[1] == "GREENPT" and last is not None
+                                      and decision[0] != last[0])
                 if steady and (armed or new_code or swapped):
                     commit, armed, other_frames = decision, False, 0
             elif mixed or waiting:         # items for different bins, or waiting for GreenPT: not empty,
@@ -730,6 +780,7 @@ def main():
             fb.pending = None              # a new item is in view: the question was about the last one
         if commit:
             last = commit
+            swap.committed(raw[0] if raw and raw[1] in ("ITEM", "UNSURE") else commit[0])
             if commit[1] in ("TAG", "AI"):  # a sticker was read: a different item from the one GreenPT saw
                 gpt.reset()
             b, src, conf, cond, dconf, payload = commit
