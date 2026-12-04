@@ -91,16 +91,23 @@ class SoftPwmProcess:
         self._proc: Optional[subprocess.Popen] = None
 
     def start(self, duty: float) -> None:
+        self._spawn()
+        self.ChangeDutyCycle(duty)
+
+    def _spawn(self) -> None:
         # -m from jetson/, not the file path: biotag/types.py would shadow the standard library's types
         self._proc = subprocess.Popen([sys.executable, "-m", "biotag.softpwm_proc", str(self.pin), str(self.freq)],
                                       cwd=str(Path(__file__).resolve().parents[1]), stdin=subprocess.PIPE, text=True)
-        self.ChangeDutyCycle(duty)
 
     def ChangeDutyCycle(self, duty: float) -> None:
-        if self._proc is None or self._proc.poll() is not None:
-            raise OSError(f"software PWM process for pin {self.pin} isn't running")
-        self._proc.stdin.write(f"{duty:.4f}\n")
-        self._proc.stdin.flush()
+        if self._proc is None or self._proc.poll() is not None:   # it died (killed?): start a new one
+            log.warning("software PWM process for pin %d wasn't running; starting it again", self.pin)
+            self._spawn()
+        try:
+            self._proc.stdin.write(f"{duty:.4f}\n")
+            self._proc.stdin.flush()
+        except (BrokenPipeError, OSError) as exc:
+            raise OSError(f"software PWM process for pin {self.pin} isn't running") from exc
 
     def stop(self) -> None:
         if self._proc is None:
@@ -193,7 +200,10 @@ class ServoLid:
         return self
 
     def stop(self) -> None:
-        self.close_lid()
+        try:
+            self.close_lid()
+        except OSError as exc:                   # shutting down anyway: don't let one lid stop the others
+            log.warning("lid on pin %d didn't go back to rest: %s", self.pin, exc)
         if self._pwm is not None:
             self._pwm.stop()
             self._pwm = None

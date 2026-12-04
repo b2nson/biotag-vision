@@ -136,13 +136,29 @@ def find_usb_camera():
     return None
 
 
-def _first_frames(cap, tries=10):
-    """True once the camera hands over a frame. Webcams can need a moment after opening."""
+def _first_frames(cap, tries=3):
+    """True once the camera hands over a frame. Webcams can need a moment after opening.
+    A read that gets nothing can block for OpenCV's V4L2 timeout (10 s), so only a few tries."""
     for _ in range(tries):
         if cap.isOpened() and cap.read()[0]:
             return True
         time.sleep(0.1)
     return False
+
+
+def _open_v4l2(dev, mode):
+    """VideoCapture on dev in mode (fourcc, width, height, fps), or the camera's own default with mode None."""
+    cap = cv2.VideoCapture(dev, cv2.CAP_V4L2)
+    if hasattr(cv2, "CAP_PROP_READ_TIMEOUT_MSEC"):
+        cap.set(cv2.CAP_PROP_READ_TIMEOUT_MSEC, 3000)   # fail a dead mode in 3 s, not 10 (where supported)
+    if mode:
+        fourcc, w, h, f = mode
+        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*fourcc))
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, w)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, h)
+        cap.set(cv2.CAP_PROP_FPS, f)
+    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+    return cap
 
 
 def open_source(src, width, height, fps, flip=0):
@@ -158,20 +174,17 @@ def open_source(src, width, height, fps, flip=0):
         src = dev
     if src.isdigit() or src.startswith("/dev/video"):
         dev = int(src) if src.isdigit() else src
-        cap = cv2.VideoCapture(dev, cv2.CAP_V4L2)
-        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))  # Arducam USB: MJPG for full fps
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
-        cap.set(cv2.CAP_PROP_FPS, fps)
-        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-        if not _first_frames(cap):
-            # Some webcams (e.g. a Logitech BRIO) send nothing in a mode they don't really support:
-            # open again with the camera's own default mode.
-            print(f"[camera] no frames at {width}x{height} {fps} fps MJPG; trying the camera's default mode")
-            cap.release()
-            cap = cv2.VideoCapture(dev, cv2.CAP_V4L2)
-            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-            _first_frames(cap)
+        # Asked-for mode first (Arducam USB: MJPG for full fps). Some webcams (e.g. a Logitech BRIO) send
+        # nothing in a mode they don't really support, so then the common 720p30, then the camera's own default.
+        modes = [("MJPG", width, height, fps), ("MJPG", 1280, 720, 30), None]
+        for i, mode in enumerate(modes):
+            cap = _open_v4l2(dev, mode)
+            if _first_frames(cap):
+                break
+            nxt = "the camera's default mode" if modes[i + 1:] == [None] else "1280x720 30 fps MJPG"
+            if i + 1 < len(modes):
+                print(f"[camera] no frames in {'%sx%s %s fps %s' % (mode[1], mode[2], mode[3], mode[0]) if mode else 'default mode'}; trying {nxt}", flush=True)
+                cap.release()
         print(f"[camera] {src}: {int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))}x{int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))} "
               f"at {cap.get(cv2.CAP_PROP_FPS):.0f} fps")
         return cap, False
@@ -627,7 +640,7 @@ def main():
             if isinstance(args.source, str) and Path(args.source).is_file():
                 break  # end of a test video
             missed += 1
-            if missed < 30:  # a dropped frame or two (USB hiccup) isn't worth restarting the bin for
+            if missed < 5:   # a dropped frame or two (USB hiccup) isn't worth restarting the bin for
                 time.sleep(0.05)
                 continue
             # A live camera that stops sending frames is a failure, not a clean exit, so the
