@@ -552,6 +552,8 @@ def main():
     ap.add_argument("--feedback-dir", default=str(Path(__file__).resolve().parents[1] / "data" / "feedback"),
                     help="where Right / Wrong photos are saved")
     ap.add_argument("--stable", type=int, default=5, help="frames a decision must hold before sorting")
+    ap.add_argument("--swap-secs", type=float, default=2.0,
+                    help="an item swapped without the view going empty must show a different bin this long to be sorted")
     ap.add_argument("--no-decode", action="store_true", help="skip QR decoding, always use the classifier")
     ap.add_argument("--serial", default=None, help="ESP32 port, e.g. /dev/ttyUSB0 or /dev/ttyACM0")
     ap.add_argument("--baud", type=int, default=115200)
@@ -615,6 +617,7 @@ def main():
     empty_frames = 0
     last = None           # ...or a new item replacing the last one: a different QR code, or a different
     other_frames = 0      # bin held for 2x --stable frames (other_frames counts those)
+    other_since = 0.0     # ...and for --swap-secs (when the other bin was first seen)
     banner_until = 0.0
     trigger_until = 0.0
     trigger_votes = []
@@ -701,9 +704,16 @@ def main():
                 steady = len(history) == args.stable and len(set(history)) == 1
                 # Items swapped without the view going empty in between: without this the screen
                 # stayed on the old bin while showing the new item's tag.
-                other_frames = other_frames + 1 if last and decision[0] != last[0] else 0
+                if last and decision[0] != last[0]:
+                    other_since = now if other_frames == 0 else other_since
+                    other_frames += 1
+                else:
+                    other_frames = 0
                 new_code = bool(decision[5]) and last is not None and decision[5] != last[5]
-                if steady and (armed or new_code or other_frames >= 2 * args.stable):
+                # The item AI flips bins for a moment while a hand moves the item in or out of view; at 30 fps
+                # 2x --stable frames was only ~0.3 s, so it opened a second (wrong) lid. Hold for --swap-secs too.
+                swapped = other_frames >= 2 * args.stable and now - other_since >= args.swap_secs
+                if steady and (armed or new_code or swapped):
                     commit, armed, other_frames = decision, False, 0
             elif mixed or waiting:         # items for different bins, or waiting for GreenPT: not empty,
                 empty_frames = other_frames = 0  # but nothing to sort yet

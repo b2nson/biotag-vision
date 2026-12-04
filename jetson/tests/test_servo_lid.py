@@ -49,7 +49,7 @@ class FakeGpio:
 
 def servo_cfg(**kw):
     cfg = copy.deepcopy(DEFAULTS["servo"])
-    cfg.update({"step_ms": 0.5, "hold_s": 0.05, **kw})
+    cfg.update({"step_ms": 0.5, "hold_s": 0.05, "release_at_rest": False, **kw})
     return cfg
 
 
@@ -83,6 +83,36 @@ def test_recycle_runs_full_cycle():
     finally:
         lid.stop()
     assert gpio.cleaned and not gpio.pwm.running
+
+
+def test_release_at_rest_stops_hardware_pulses_after_each_cycle():
+    """A steady rest pulse made the servos hunt and jitter; with release_at_rest the pulses stop."""
+    gpio = FakeGpio()
+    lid = ServoLid(servo_cfg(release_at_rest=True), gpio).start()
+    try:
+        assert gpio.pwm.duties == [REST, 0]           # moved to rest, then pulses off
+        assert lid.open_lid("R")
+        assert wait_event(lid) == [["EVT", "CLOSED", "R", "CYCLE"]]
+        d = gpio.pwm.duties
+        assert d[-1] == 0 and d[-2] == REST and min(x for x in d if x) == TOP
+    finally:
+        lid.stop()
+
+
+def test_sweep_moves_once_per_servo_frame():
+    """1 degree every 12 ms didn't line up with 20 ms servo frames (uneven jerks); one update per frame."""
+    gpio = FakeGpio()
+    lid = ServoLid(servo_cfg(step_ms=12, hold_s=0.0), gpio).start()
+    try:
+        t0 = time.monotonic()
+        lid._sweep(lid.open)                          # 50 degrees at 12 ms/deg = 0.6 s
+        took = time.monotonic() - t0
+        steps = len(gpio.pwm.duties) - 1
+        assert 0.55 < took < 0.8
+        assert 20 <= steps <= 35                      # ~30 frames, not 50 one-degree steps
+        assert gpio.pwm.duties[-1] == TOP
+    finally:
+        lid.stop()
 
 
 def test_other_bins_do_not_move_servo():

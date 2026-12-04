@@ -42,6 +42,7 @@ DEFAULTS = {
         "min_us": 500,            # pulse width at 0 degrees
         "max_us": 2400,           # pulse width at 180 degrees
         "reverse": True,          # swap min_us/max_us so angles turn the other way
+        "release_at_rest": True,  # stop the pulses while the lid rests (no buzz/jitter); off = hold at rest
     },
     "tag": {
         "prefix": "BT1",
