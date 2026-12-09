@@ -237,6 +237,10 @@ def test_real_sticker_images_read_to_the_right_bin():
     stickers = sorted(glob.glob(str(Path(__file__).resolve().parents[2] / "assets" / "stickers" / "*" / "*.png")))
     if not stickers:
         pytest.skip("no sticker images")
+    from biotag import tag_reader
+    if tag_reader._zbar is None:
+        # Not a pass: on the bin, OpenCV alone can't read the small, soft QR codes on some stickers.
+        pytest.skip("needs the second QR decoder: sudo apt install libzbar0 && pip install pyzbar")
     reader, want = TagReader(), {"recycle": "R", "compost": "C", "landfill": "L"}
     for p in stickers:
         read = reader.read(cv2.imread(p))

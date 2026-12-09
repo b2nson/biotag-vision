@@ -592,6 +592,8 @@ def main():
     gpt = GreenPTStep(args)
     fb = Feedback(args)
     qr = cv2.QRCodeDetector()
+    if _zbar is None and not args.no_decode:
+        print("[qr] WARNING: %s" % "pyzbar/libzbar0 missing: QR codes are read by OpenCV alone, which can't read some stickers (e.g. Celsius, GloryBee, Tapatio). Install: sudo apt install libzbar0 && pip install pyzbar")
     ser = Serial(args.serial, args.baud)
     lid = make_servo(args) if args.servo else None
 
