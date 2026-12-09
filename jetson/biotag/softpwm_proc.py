@@ -9,6 +9,11 @@ import sys
 
 
 def main() -> int:
+    import signal
+    # systemctl stop signals every process of the bin at once. The bin stops this one by closing stdin,
+    # after moving the lid back to rest, so it must outlive that signal.
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
     pin, freq = int(sys.argv[1]), int(sys.argv[2])
     import Jetson.GPIO as GPIO
     from biotag.servo_lid import SoftPwm

@@ -319,3 +319,28 @@ def test_software_pwm_process_keeps_pulses_exact_while_the_bin_is_busy(tmp_path,
 def test_real_jetson_software_pins_run_in_a_child_process():
     lid = ServoLid(servo_cfg(pin=31))      # no gpio passed in = the real Jetson.GPIO path
     assert lid.software
+
+
+def test_software_pwm_process_survives_systemctl_stop_and_restarts_if_killed(tmp_path, monkeypatch):
+    """systemctl stop sends SIGTERM to the bin and this child at once: the child must keep running so the
+    bin can put the lid back at rest. If it dies anyway, the next command starts it again."""
+    import os
+    import signal
+    fake = os.path.join(os.path.dirname(__file__), "fake_jetson")
+    monkeypatch.setenv("FAKE_GPIO_LOG", str(tmp_path / "gpio.log"))
+    monkeypatch.setenv("PYTHONPATH", fake + os.pathsep + os.environ.get("PYTHONPATH", ""))
+    pwm = SoftPwmProcess(31, 50)
+    try:
+        pwm.start(7.25)
+        time.sleep(0.5)
+        pwm._proc.send_signal(signal.SIGTERM)
+        time.sleep(0.3)
+        assert pwm._proc.poll() is None            # ignored SIGTERM
+        pwm.ChangeDutyCycle(4.6)
+        pwm._proc.kill()
+        pwm._proc.wait()
+        pwm.ChangeDutyCycle(7.25)                  # starts a new process instead of raising
+        assert pwm._proc.poll() is None
+    finally:
+        pwm.stop()
+    assert pwm._proc is None

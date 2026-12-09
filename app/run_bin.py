@@ -124,7 +124,41 @@ def find_usb_camera():
     """First USB webcam's /dev/videoN. Its index moves (a CSI camera takes /dev/video0),
     so look it up by its USB id instead of guessing a number."""
     ids = sorted(Path("/dev/v4l/by-id").glob("usb-*-video-index0"))
-    return str(ids[0].resolve()) if ids else None
+    if ids:
+        return str(ids[0].resolve())
+    # Some cameras get no by-id link (udev rule missing, or no serial number): find a USB capture node in sysfs.
+    for node in sorted(Path("/sys/class/video4linux").glob("video*"), key=lambda p: int(p.name[5:] or 0)):
+        try:
+            if "/usb" in str((node / "device").resolve()) and (node / "index").read_text().strip() == "0":
+                return f"/dev/{node.name}"
+        except OSError:
+            continue
+    return None
+
+
+def _first_frames(cap, tries=3):
+    """True once the camera hands over a frame. Webcams can need a moment after opening.
+    A read that gets nothing can block for OpenCV's V4L2 timeout (10 s), so only a few tries."""
+    for _ in range(tries):
+        if cap.isOpened() and cap.read()[0]:
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def _open_v4l2(dev, mode):
+    """VideoCapture on dev in mode (fourcc, width, height, fps), or the camera's own default with mode None."""
+    cap = cv2.VideoCapture(dev, cv2.CAP_V4L2)
+    if hasattr(cv2, "CAP_PROP_READ_TIMEOUT_MSEC"):
+        cap.set(cv2.CAP_PROP_READ_TIMEOUT_MSEC, 3000)   # fail a dead mode in 3 s, not 10 (where supported)
+    if mode:
+        fourcc, w, h, f = mode
+        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*fourcc))
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, w)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, h)
+        cap.set(cv2.CAP_PROP_FPS, f)
+    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+    return cap
 
 
 def open_source(src, width, height, fps, flip=0):
@@ -139,12 +173,20 @@ def open_source(src, width, height, fps, flip=0):
         print(f"USB webcam: {dev}")
         src = dev
     if src.isdigit() or src.startswith("/dev/video"):
-        cap = cv2.VideoCapture(int(src) if src.isdigit() else src, cv2.CAP_V4L2)
-        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))  # Arducam USB: MJPG for full fps
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
-        cap.set(cv2.CAP_PROP_FPS, fps)
-        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        dev = int(src) if src.isdigit() else src
+        # Asked-for mode first (Arducam USB: MJPG for full fps). Some webcams (e.g. a Logitech BRIO) send
+        # nothing in a mode they don't really support, so then the common 720p30, then the camera's own default.
+        modes = [("MJPG", width, height, fps), ("MJPG", 1280, 720, 30), None]
+        for i, mode in enumerate(modes):
+            cap = _open_v4l2(dev, mode)
+            if _first_frames(cap):
+                break
+            nxt = "the camera's default mode" if modes[i + 1:] == [None] else "1280x720 30 fps MJPG"
+            if i + 1 < len(modes):
+                print(f"[camera] no frames in {'%sx%s %s fps %s' % (mode[1], mode[2], mode[3], mode[0]) if mode else 'default mode'}; trying {nxt}", flush=True)
+                cap.release()
+        print(f"[camera] {src}: {int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))}x{int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))} "
+              f"at {cap.get(cv2.CAP_PROP_FPS):.0f} fps")
         return cap, False
     p = Path(src)
     if p.suffix.lower() in {".jpg", ".jpeg", ".png", ".bmp"}:
@@ -550,6 +592,8 @@ def main():
     gpt = GreenPTStep(args)
     fb = Feedback(args)
     qr = cv2.QRCodeDetector()
+    if _zbar is None and not args.no_decode:
+        print("[qr] WARNING: %s" % "pyzbar/libzbar0 missing: QR codes are read by OpenCV alone, which can't read some stickers (e.g. Celsius, GloryBee, Tapatio). Install: sudo apt install libzbar0 && pip install pyzbar")
     ser = Serial(args.serial, args.baud)
     lid = make_servo(args) if args.servo else None
 
@@ -590,15 +634,21 @@ def main():
     trigger_until = 0.0
     trigger_votes = []
     t_prev, fps, n = time.time(), 0.0, 0
+    missed = 0            # live camera: frames in a row that didn't arrive
 
     while True:
         frame = cap.copy() if still else cap.read()[1]
         if frame is None:
             if isinstance(args.source, str) and Path(args.source).is_file():
                 break  # end of a test video
+            missed += 1
+            if missed < 5:   # a dropped frame or two (USB hiccup) isn't worth restarting the bin for
+                time.sleep(0.05)
+                continue
             # A live camera that stops sending frames is a failure, not a clean exit, so the
             # biotag-bin service (Restart=on-failure) starts the bin again.
             raise SystemExit(f"camera {args.source} stopped sending frames after {n} frames")
+        missed = 0
         n += 1
 
         # ---- detect
