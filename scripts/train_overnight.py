@@ -93,6 +93,10 @@ item_hours = max(0.1, min(0.5, hours_until(end) - 0.15))
 if run_soft("scripts/train_items.py", "--device", "0", "--hours", f"{item_hours:.2f}", "--patience", "0"):
     say("ITEM: item classifier training failed; the sticker models above are fine")
 
+# Score the new models on the real photos: report in reports/, one line in reports/history.csv.
+if run_soft("scripts/evaluate.py", "--device", "0"):
+    say("EVAL: evaluation failed; the models above are fine")
+
 # Hand the new models to the Jetson: it builds TensorRT engines, tests them on the
 # real test photos and only switches the bin over if they're at least as good.
 # A failure here never undoes the training above.

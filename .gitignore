@@ -25,3 +25,5 @@ models/incoming/
 models/previous/
 models/deployed/
 data/real/labels/*.cache
+# evaluation reports (scripts/evaluate.py); history.csv is kept
+reports/eval_*/

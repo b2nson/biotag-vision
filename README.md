@@ -18,7 +18,7 @@ A camera on an NVIDIA Jetson Orin Nano finds the BioTag sticker on an item and d
 
 | Folder | What it is |
 |---|---|
-| `scripts/` | Make training data, train the models, export to the Jetson |
+| `scripts/` | Make training data, train and evaluate the models, export to the Jetson |
 | `app/` | Live camera + screen app |
 | `capture_app/` | Phone web app for taking labeled photos of real trash into `data/real/` |
 | `esp32/` | Starter code for the bin's lid controller |
@@ -141,6 +141,25 @@ python scripts/prepare_real.py    # train_overnight.py runs this for you
 ```
 
 This moves about 65% of the labeled test photos to `train/` and 15% to `val/`. The other 20% stay in `test/` and are never trained on. The choice comes from each file name, so running it again never moves a photo twice. It also crops every real sticker into the classifier's data (`data/cls/<split>/<bin>/real_*.jpg`, 10 copies each), so the bin classifier learns from real stickers, not only synthetic ones. After training, `train_detector.py` and `train_classifier.py` each print a separate score for the real test photos.
+
+## Evaluating the models
+
+```bash
+python scripts/evaluate.py              # train_overnight.py runs this after training
+python scripts/evaluate.py --device 0   # on the GPU
+```
+
+This writes a report to `reports/eval_<date>_<time>/report.html`. Open it in a browser; it also prints well. It covers:
+
+- **Training vs validation vs test:** the same scores on synthetic images, real training photos, real validation photos and held-out real photos, plus how big the gap is. A small drop is normal. A large one means the model doesn't carry over to real photos.
+- **Detector:** a 2x2 confusion matrix (TP / FP / FN / TN), precision, recall, F1, mAP50 and mAP50-95, and a confusion matrix for the sticker's condition.
+- **Sticker classifier:** a confusion matrix and per-bin precision / recall / F1 on the true sticker boxes, and how often the QR code can be read.
+- **Full pipeline:** photo in, bin out, with the same steps and thresholds as `run_bin.py`. Accuracy is broken down by decision source (QR, AI, item classifier, unsure), by sticker condition and by item.
+- **Item classifier:** its own confusion matrix on the no-tag photos.
+- **Response time:** mean, median, 95th percentile and worst case for each step, in milliseconds.
+- **Training curves:** loss and accuracy per epoch from `runs/*/results.csv`, the best epoch, and whether training had leveled off or started to overfit.
+
+Every percentage shows its photo count and a 95% confidence interval. The script also writes `metrics.json` and `per_photo.csv` next to the report, and adds one line per run to `reports/history.csv` so you can compare models over time. Run it on the Jetson to get the bin's own response times.
 
 ## Items with no BioTag (item classifier)
 
