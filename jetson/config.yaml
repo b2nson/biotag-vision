@@ -6,7 +6,7 @@ camera:
   height: 720
   fps: 30
   csi:
-    sensor_id: 0       # CAM0 = 0, CAM1 = 1
+    sensor_id: 0       # first CSI camera found; 1 only when both connectors are on (jetson-io "Dual")
     flip_method: 0     # 2 = rotate 180 degrees
   zed:
     use_sdk: true      # false = plain UVC, no depth, no ZED SDK needed

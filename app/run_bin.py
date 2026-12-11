@@ -20,7 +20,7 @@ Run (on the Jetson, after export_trt.py):
   python app/run_bin.py ... --serial /dev/ttyUSB0            # drive the ESP32
   python app/run_bin.py ... --serial /dev/ttyUSB0 --trigger  # only decide when the ESP32 says the beam broke
   python app/run_bin.py ... --source usb                     # first USB webcam, whatever /dev/videoN it got
-  python app/run_bin.py ... --source csi                     # Pi Camera v2 (IMX219) on CAM0; csi:1 for CAM1
+  python app/run_bin.py ... --source csi                     # Pi Camera v2 (IMX219): the first CSI camera found; csi:1 = second (only with both connectors on)
   python app/run_bin.py ... --source csi --flip 2            # camera mounted upside down
   python app/run_bin.py ... --source csi --servo             # lid servos on Jetson pins 33/15/31, no ESP32
 Test on a laptop with the .pt files and a video/image instead of a camera:
