@@ -58,6 +58,8 @@ import cv2
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "app"))
+sys.path.insert(0, str(ROOT / "scripts"))
+from prepare_real import split_of  # noqa: E402  which no-tag photos the detector trains on
 
 BINS = ["compost", "landfill", "recycle"]
 CONDITIONS = ["biotag_clean", "biotag_occluded", "biotag_stained", "biotag_damaged"]
@@ -196,7 +198,9 @@ def load_photos(real: Path, items_val: set):
         r = rows.get(p.name, {})
         return {"file": p.name, "path": p, "group": group, "bin": bin_, "boxes": boxes,
                 "has_sticker": has_sticker, "condition": r.get("condition", ""),
-                "item": r.get("item", "") or "", "label_source": r.get("source", ""), "item_trained": item_trained}
+                "item": r.get("item", "") or "", "label_source": r.get("source", ""), "item_trained": item_trained,
+                # no-tag photos in prepare_real.py's train/val split are detector negatives in training
+                "det_trained": group in ("real_train", "real_val") or (group == "no_tag" and split_of(p.name) != "test")}
 
     photos, skipped = [], Counter()
     for split, group in (("train", "real_train"), ("val", "real_val"), ("test", "real_test")):
@@ -302,7 +306,7 @@ def run_photo(M: Models, ph: dict):
         return None
     rec = {"file": ph["file"], "group": ph["group"], "true_bin": ph["bin"], "has_sticker": ph["has_sticker"],
            "condition": ph["condition"], "item": ph["item"], "label_source": ph["label_source"],
-           "item_trained": ph["item_trained"], "t": {}}
+           "item_trained": ph["item_trained"], "det_trained": ph["det_trained"], "t": {}}
     T = rec["t"]
 
     t0 = time.perf_counter()
@@ -711,7 +715,8 @@ def write_report(out: Path, R: dict):
 
     # ---- 2. detector
     h.append("<h2>2. Detector: finding the sticker</h2>")
-    for key, title in (("held_out", "Held-out photos (+ no-tag photos as negatives)"), ("trained", "Photos it trained on")):
+    for key, title in (("held_out", "Held-out photos (+ held-out no-tag photos as negatives)"),
+                       ("trained", "Photos it trained on (+ no-tag photos it trained on as negatives)")):
         d = R["detector"].get(key)
         if not d:
             continue
@@ -893,8 +898,10 @@ def main():
          "models": {"detector": model_id(Path(args.det)), "sticker classifier": model_id(Path(args.cls)),
                     "item classifier": None if args.no_item else model_id(Path(args.item))}}
 
-    R["detector"] = {"held_out": score_detector(held + no_tag) if held else None,
-                     "trained": score_detector(trained) if trained else None}
+    neg_held = [r for r in no_tag if not r["det_trained"]]
+    neg_trained = [r for r in no_tag if r["det_trained"]]
+    R["detector"] = {"held_out": score_detector(held + neg_held) if held + neg_held else None,
+                     "trained": score_detector(trained + neg_trained) if trained + neg_trained else None}
     R["sticker"] = {"held_out": score_sticker_reader(held), "trained": score_sticker_reader(trained)}
     R["pipeline"] = {k: score_pipeline(v) for k, v in
                      (("held_out", held), ("trained", trained), ("no_tag", no_tag)) if v}

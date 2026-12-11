@@ -6,6 +6,8 @@ clean / occluded / stained / damaged.
 Real photos: label them in Roboflow (YOLO format, same 4 class names in the
 same order) and put them in data/real/images/{train,val} + data/real/labels/...
 They are merged in automatically and matter more than synthetic images.
+Real "No tag" photos (data/det_neg/, made by prepare_real.py) are added as
+negatives: images with no BioTag, so the detector learns what isn't a tag.
 Photos in data/real/images/test are never trained on; they are scored at the end
 as a held-out test set (e.g. from capture_app/server.py).
 
@@ -31,6 +33,11 @@ def build_yaml(data_root: Path, real_root: Path) -> Path:
         print(f"+ real photos: {real_root / 'images/train'}")
     if (real_root / "images/val").exists():
         val.append(str((real_root / "images/val").resolve()))
+    neg = data_root / "det_neg" / "images"  # real no-tag photos, empty labels (prepare_real.py)
+    for split, lst in (("train", train), ("val", val)):
+        if (neg / split).exists() and any((neg / split).iterdir()):
+            lst.append(str((neg / split).resolve()))
+            print(f"+ no-tag photos as negatives: {neg / split}")
     test = real_root / "images/test"
     has_test = test.exists() and any(test.glob("*.jpg"))
     y = data_root / "det" / "biotag_det_merged.yaml"

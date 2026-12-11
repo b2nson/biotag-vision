@@ -142,6 +142,10 @@ python scripts/prepare_real.py    # train_overnight.py runs this for you
 
 This moves about 65% of the labeled test photos to `train/` and 15% to `val/`. The other 20% stay in `test/` and are never trained on. The choice comes from each file name, so running it again never moves a photo twice. It also crops every real sticker into the classifier's data (`data/cls/<split>/<bin>/real_*.jpg`, 10 copies each), so the bin classifier learns from real stickers, not only synthetic ones. After training, `train_detector.py` and `train_classifier.py` each print a separate score for the real test photos.
 
+Photos marked **No tag** are also used by the detector, as examples of what is *not* a BioTag. `prepare_real.py` links them into `data/det_neg/` with empty label files (3 copies each in train). About 20% stay out of training, using the same file-name rule, so `evaluate.py` can still count false alarms on photos the detector never saw. Add `--neg-human-only` to leave out no-tag photos that only GreenPT labeled, in case one of them has a sticker the detector missed.
+
+The synthetic data teaches the same lesson. 20% of images have no BioTag, and most of those get a look-alike instead: a generated plain label, barcode sticker, two-tone panel, can or green leaf. 35% of the images with a tag also get one. To add real look-alikes, put PNGs or photos of other labels and logos (anything that isn't a BioTag) in `assets/distractors/`, and `make_synthetic.py` will use them too.
+
 ## Evaluating the models
 
 ```bash

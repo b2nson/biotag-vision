@@ -256,7 +256,7 @@
     </datalist>
 
     <div class="label" id="boxLabel">Sticker box</div>
-    <div class="boxrow"><span id="boxText"></span><button class="ghost" id="clearBox">Clear</button></div>
+    <div class="boxrow"><span id="boxText"></span><button class="ghost" id="useWeak" hidden>Use dashed box</button><button class="ghost" id="clearBox">Clear</button></div>
     <div class="guess" id="guess"></div>
     <div class="gpt" id="gptHint" hidden></div>
 
@@ -371,6 +371,15 @@ function paint() {
     g.strokeStyle = current.mode === "sure" ? col.trim() || "#f5b942" : "#f5b942";
     g.strokeRect((x - w / 2) * p.width, (y - h / 2) * p.height, w * p.width, h * p.height);
   }
+  if (current.weakBox && !current.box && !items && current.mode === "label") {  // a guess below the threshold
+    const [x, y, w, h] = current.weakBox;
+    g.save();
+    g.lineWidth = Math.max(3, p.width / 300);
+    g.setLineDash([g.lineWidth * 3, g.lineWidth * 2]);
+    g.strokeStyle = "rgba(200, 200, 200, 0.9)";
+    g.strokeRect((x - w / 2) * p.width, (y - h / 2) * p.height, w * p.width, h * p.height);
+    g.restore();
+  }
   updateForm();
 }
 
@@ -429,7 +438,7 @@ async function detect(canvas) {
 }
 
 function showResult(pred, auto = false) {
-  current.pred = pred; current.box = pred.box;
+  current.pred = pred; current.box = pred.src === "NO_TAG" ? null : pred.box;
   if (pred.confident) {
     current.mode = "sure"; current.bin = pred.bin;
     showVerdict(pred.bin, (pred.src === "TAG" ? "Read from the code on the tag" : `Read by AI · ${pct(pred.bin_conf)} sure`)
@@ -438,7 +447,6 @@ function showResult(pred, auto = false) {
   } else if (!pred.saved) {  // a visitor's photo that wasn't kept (limit or no cookie): just show the answer
     const g = pred.greenpt;
     current.mode = "sure"; current.bin = g ? g.bin : "landfill";
-    if (pred.src === "NO_TAG") current.box = null;
     showVerdict(current.bin, g ? gptLine(g) : "Couldn't tell. When in doubt, use landfill.", g ? null : "unsure");
     $("saveNote").hidden = false;
     $("saveNote").textContent = pred.save_note === "saved" ? "Thanks! This photo was added to the BioTag dataset."
@@ -544,7 +552,11 @@ $("wrong").addEventListener("click", async () => {
 /* ---------- label form ---------- */
 function openLabel(saved, pred, wasWrong = false) {
   current.saved = saved; current.mode = "label"; current.bin = null; current.condition = null;
-  current.box = pred?.box || null;
+  // NO_TAG with a box = the detector's best guess was below the confidence threshold, so it counted as
+  // "no sticker". Show it dashed and don't use it as the label unless the user says so.
+  const weak = !pred?.labeled && pred?.src === "NO_TAG" && pred?.box;
+  current.weakBox = weak ? pred.box : null;
+  current.box = weak ? null : pred?.box || null;
   current.itemBoxes = (saved.item_boxes || []).map(b => [...b]);
   wasWrong = wasWrong || ["TAG", "AI"].includes(pred?.src);
   $("unsureTitle").textContent = wasWrong ? `Not ${pred.bin}?` : pred?.src === "UNSURE" ? "Not sure" : "No sticker found";
@@ -553,8 +565,9 @@ function openLabel(saved, pred, wasWrong = false) {
     : "Saved as test data. Pick the right bin and condition.";
   const g = [];
   if (pred?.bin) g.push(`model guessed ${pred.bin} (${pct(pred.bin_conf)})`);
-  if (pred?.det_class) g.push(`sticker looked ${nice(pred.det_class)}`);
-  $("guess").textContent = g.length ? "The " + g.join(", the ") + "." : "";
+  if (pred?.det_class && !weak) g.push(`sticker looked ${nice(pred.det_class)}`);
+  $("guess").textContent = (g.length ? "The " + g.join(", the ") + ". " : "")
+    + (weak ? `The dashed box is a weak guess (${pct(pred.det_conf || 0)} sure), too unsure to count as a sticker.` : "");
   const gpt = pred?.greenpt;
   $("gptHint").hidden = true;
   $("gptBig").hidden = !gpt;  // GreenPT's answer up top, so it's the first thing you see
@@ -575,6 +588,7 @@ function updateForm() {
     ? (n ? `<b>${n} item${n > 1 ? "s" : ""} boxed</b> · drag to add another` : "Drag a box around each item")
     : current.box ? "<b>Box set</b> · drag again to redraw" : "No box yet · drag on the photo";
   $("clearBox").hidden = noTag ? !n : !current.box;
+  $("useWeak").hidden = noTag || !!current.box || !current.weakBox;
   $("hint").textContent = noTag ? "Drag a box around each item" : "Drag on the photo to box the sticker";
   $("hint").hidden = !$("hint").textContent;
   const ready = current.bin && current.condition;
@@ -592,6 +606,7 @@ for (const [id, key] of [["bin", "bin"], ["condition", "condition"]]) {
     paint();
   });
 }
+$("useWeak").addEventListener("click", () => { current.box = current.weakBox; current.drewBox = true; paint(); });
 $("clearBox").addEventListener("click", () => { if (boxingItems()) current.itemBoxes.pop(); else current.box = null; paint(); });
 $("skipLabel").addEventListener("click", () => { show("camera"); refresh(); });
 
@@ -749,7 +764,9 @@ $("histList").addEventListener("click", async (e) => {
     current = { canvas: frameToCanvas(img, img.naturalWidth, img.naturalHeight), box: null };
   } catch (err) { return toast("Couldn't open that photo"); }
   fromHistory = true;
-  openLabel(r, { bin: r.pred_bin, bin_conf: +r.pred_conf || 0, det_class: r.det_class, src: r.pred_src, box: r.box || null });
+  openLabel(r, { bin: r.pred_bin, bin_conf: +r.pred_conf || 0, det_class: r.det_class, det_conf: +r.det_conf || 0,
+    src: r.pred_src, box: r.box || null,
+    labeled: r.bin !== "unlabeled" });  // an unlabeled photo's box is only autolabel's draft
   if (r.bin !== "unlabeled") {  // already labeled: start from its current answers
     $("unsureTitle").textContent = "Edit label";
     $("unsureSub").textContent = "Change anything, then save.";

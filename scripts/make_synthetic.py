@@ -19,6 +19,12 @@ Folder layout expected:
   assets/stickers/<bin_name>/*.png|jpg   e.g. recycle/, compost/, landfill/
   assets/backgrounds/*.jpg               any photos without BioTags on them
 
+Negatives: --negatives (20%) of images have no BioTag, and most of those get
+look-alikes instead: generated plain labels, barcode stickers, two-tone panels,
+cans and green leaves, plus any real labels in assets/distractors/. --decoys
+(35%) of the images WITH a tag also get one, so the detector learns that a flat
+colored rectangle, or anything green, isn't a BioTag by itself.
+
 Usage:
   python scripts/make_synthetic.py --n 4000
 """
@@ -222,6 +228,88 @@ def apply_occlusion(img, box, others, bgs):
     return img
 
 
+# ------------------------------------------------------------------ decoys
+# Things that look a bit like a sticker but aren't one: plain labels, price/barcode stickers,
+# two-tone panels, cans, leaves. Pasted (unlabeled) into negatives and next to real tags, so the
+# detector learns that a flat colored rectangle, or anything green, is not a BioTag by itself.
+DECOY_COLORS = [(60, 122, 26), (40, 160, 70), (90, 180, 120), (30, 110, 60),     # greens (compost-like)
+                (170, 90, 20), (200, 150, 80), (90, 85, 80), (200, 200, 200),    # blue, light blue, gray, light gray
+                (20, 185, 240), (40, 40, 200), (245, 245, 245), (225, 235, 240)]  # yellow, red, white, cream
+
+
+def _rand_color():
+    if random.random() < 0.6:
+        c = np.array(random.choice(DECOY_COLORS), np.float32) * random.uniform(0.8, 1.15)
+    else:
+        c = np.random.randint(15, 245, 3)
+    return tuple(int(v) for v in np.clip(c, 0, 255))
+
+
+def _text_lines(img, x1, y1, x2, y2, color, n=None):
+    """Random 'words' in a box: looks like printing without being any real label."""
+    n = n or random.randint(1, 4)
+    h = max(1, (y2 - y1) // (n + 1))
+    letters = "ABCDEFGHJKLMNPRSTUVWXYZ0123456789 "
+    for i in range(n):
+        txt = "".join(random.choice(letters) for _ in range(random.randint(4, 14)))
+        scale = max(0.3, h / 30 * random.uniform(0.6, 1.0))
+        cv2.putText(img, txt, (x1 + random.randint(0, max(1, (x2 - x1) // 6)), y1 + (i + 1) * h),
+                    random.choice([0, 1, 2, 3]), scale, color, max(1, int(scale * 2)), cv2.LINE_AA)
+
+
+def make_decoy():
+    """An RGBA image of something that is NOT a BioTag."""
+    kind = random.choice(["panel", "barcode", "two_tone", "leaf", "can", "panel"])
+    w, h = random.randint(160, 420), random.randint(120, 420)
+    img = np.zeros((h, w, 4), np.uint8)
+    rgb = np.ascontiguousarray(img[..., :3])
+    alpha = np.zeros((h, w), np.uint8)
+    r = int(min(w, h) * random.uniform(0, 0.12))  # corner radius
+
+    def rounded(mask, x1, y1, x2, y2, rad):
+        cv2.rectangle(mask, (x1 + rad, y1), (x2 - rad, y2), 255, -1)
+        cv2.rectangle(mask, (x1, y1 + rad), (x2, y2 - rad), 255, -1)
+        for cx, cy in ((x1 + rad, y1 + rad), (x2 - rad, y1 + rad), (x1 + rad, y2 - rad), (x2 - rad, y2 - rad)):
+            cv2.circle(mask, (cx, cy), rad, 255, -1)
+
+    if kind == "leaf":
+        col = (random.randint(20, 80), random.randint(110, 200), random.randint(20, 90))
+        cv2.ellipse(alpha, (w // 2, h // 2), (w // 2 - 4, h // 4 + random.randint(0, h // 5)),
+                    random.uniform(0, 180), 0, 360, 255, -1)
+        rgb[:] = col
+        cv2.line(rgb, (6, h // 2), (w - 6, h // 2), tuple(min(255, c + 50) for c in col), max(1, h // 60))
+    elif kind == "can":
+        rounded(alpha, 0, 0, w - 1, h - 1, r // 2)
+        rgb[:] = _rand_color()
+        shade = 0.55 + 0.45 * np.sin(np.linspace(0, np.pi, w))[None, :, None]
+        rgb[:] = np.clip(rgb * shade, 0, 255).astype(np.uint8)
+        if random.random() < 0.7:
+            _text_lines(rgb, w // 8, h // 4, w - w // 8, h * 3 // 4, _rand_color(), random.randint(1, 2))
+    else:
+        rounded(alpha, 0, 0, w - 1, h - 1, r)
+        rgb[:] = _rand_color()
+        ink = (20, 20, 20) if np.mean(rgb[0, 0]) > 140 else (245, 245, 245)
+        if kind == "two_tone":  # colored band on top, light below, like many labels (no QR code, no icon)
+            split = int(h * random.uniform(0.35, 0.6))
+            rgb[split:] = tuple(min(255, int(c * 0.4 + 150)) for c in rgb[0, 0])
+            _text_lines(rgb, 8, 4, w - 8, split, ink, random.randint(1, 2))
+            _text_lines(rgb, 8, split, w - 8, h - 4, (40, 40, 40))
+        elif kind == "barcode":
+            rgb[:] = random.choice([(245, 245, 245), (225, 240, 245), (200, 235, 250)])
+            x = w // 10
+            while x < w * 0.9:
+                bw = random.randint(1, 5)
+                if random.random() < 0.55:
+                    cv2.rectangle(rgb, (x, h // 2), (x + bw, h - h // 8), (20, 20, 20), -1)
+                x += bw + random.randint(1, 4)
+            _text_lines(rgb, 8, 4, w - 8, h // 2, (30, 30, 30))
+        elif random.random() < 0.7:  # plain panel, sometimes with printing
+            _text_lines(rgb, 8, 4, w - 8, h - 4, ink)
+    img[..., :3] = rgb
+    img[..., 3] = alpha
+    return img
+
+
 # ------------------------------------------------------------------- paste
 def paste_sticker(canvas, rgba, max_frac):
     H, W = canvas.shape[:2]
@@ -288,7 +376,9 @@ def main():
     ap.add_argument("--size", type=int, default=640)
     ap.add_argument("--val", type=float, default=0.15)
     ap.add_argument("--max-frac", type=float, default=0.35, help="max tag width as fraction of image")
-    ap.add_argument("--negatives", type=float, default=0.08, help="fraction of images with no BioTag")
+    ap.add_argument("--negatives", type=float, default=0.20, help="fraction of images with no BioTag")
+    ap.add_argument("--decoys", type=float, default=0.35,
+                    help="fraction of images with a BioTag that also get a look-alike that isn't one")
     ap.add_argument("--probs", default="0.25,0.25,0.25,0.25", help="clean,occluded,stained,damaged")
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
@@ -320,6 +410,9 @@ def main():
         img = random_background(bgs, (args.size, args.size))
         labels, crops = [], []
         if random.random() >= args.negatives:
+            if random.random() < args.decoys:  # pasted first, so a tag pasted later can sit on top of it
+                for _ in range(random.randint(1, 2)):
+                    paste_sticker(img, make_decoy(), args.max_frac)
             for _ in range(1 if random.random() < 0.85 else 2):
                 b = random.choice(bins)
                 rgba = random.choice(stickers[b]).copy()
@@ -336,8 +429,12 @@ def main():
                 labels.append((cond, box))
                 crops.append((b, box))
                 counts[CONDITIONS[cond]] += 1
-        elif others and random.random() < 0.7:  # hard negative: a non-BioTag label
-            paste_sticker(img, random.choice(others).copy(), args.max_frac)
+        else:  # no BioTag: usually something that looks a bit like one
+            for _ in range(random.choices([0, 1, 2, 3], weights=[2, 4, 3, 1])[0]):
+                if others and random.random() < 0.5:  # a real non-BioTag label from assets/distractors
+                    paste_sticker(img, random.choice(others).copy(), args.max_frac)
+                else:
+                    paste_sticker(img, make_decoy(), args.max_frac)
         img = global_aug(img)
 
         stem = f"syn_{i:06d}"

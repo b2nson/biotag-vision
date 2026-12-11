@@ -9,7 +9,14 @@ does it for you).
    again never moves a photo twice and the test set stays the same photos.
    Photos without a label file (no sticker box) are left alone.
 
-2. Classifier crops: every sticker box in data/real/images/{train,val} is
+2. Detector negatives: photos marked "No tag" (data/real/no_tag/<bin>/) are
+   linked into data/det_neg/images/{train,val}/ with empty label files, so the
+   detector also learns from real photos of things that are NOT BioTags (green
+   packaging, other labels, ...). They are split by the same file-name hash as
+   above; the ~20% that land in "test" are kept out, so scripts/evaluate.py can
+   still score false alarms on photos the detector never saw.
+
+3. Classifier crops: every sticker box in data/real/images/{train,val} is
    cropped (same padding as the bin's app) and written into data/cls/<split>/<bin>/
    as real_*.jpg, repeated --repeat times so a few real photos still count next
    to thousands of synthetic crops. Test crops go to data/cls_real_test/<bin>/
@@ -21,11 +28,12 @@ its file name (recycle_..., compost_..., landfill_...).
 Examples:
   python scripts/prepare_real.py             # split + crops
   python scripts/prepare_real.py --dry-run   # show what would happen
-  python scripts/prepare_real.py --no-split  # only rebuild the crops
+  python scripts/prepare_real.py --no-split  # only rebuild the crops and negatives
 """
 import argparse
 import csv
 import hashlib
+import os
 import shutil
 from collections import Counter
 from pathlib import Path
@@ -66,9 +74,8 @@ def split_test(real: Path, rows, train_frac, val_frac, dry):
         lbl = real / "labels" / "test" / (img.stem + ".txt")
         if not lbl.exists() or img.name.startswith("unlabeled_"):
             continue
-        b = bucket(img.name)
-        to = "train" if b < train_frac else "val" if b < train_frac + val_frac else None
-        if to is None:
+        to = split_of(img.name, train_frac, val_frac)
+        if to == "test":
             continue
         moved[to] += 1
         if dry:
@@ -80,6 +87,43 @@ def split_test(real: Path, rows, train_frac, val_frac, dry):
         if img.name in by_file:
             by_file[img.name]["split"] = to
     return moved
+
+
+def split_of(name: str, train_frac=0.65, val_frac=0.15):
+    """train / val / test for a photo, from its file name. Same rule as split_test()."""
+    b = bucket(name)
+    return "train" if b < train_frac else "val" if b < train_frac + val_frac else "test"
+
+
+def link(src: Path, dst: Path):
+    """Hard link (no extra disk space), copy if the file system can't."""
+    try:
+        os.link(src, dst)
+    except OSError:
+        shutil.copy2(src, dst)
+
+
+def make_negatives(real: Path, out: Path, by_file, train_frac, val_frac, repeat, human_only):
+    """Link no-tag photos into a detector dataset with empty labels (background images)."""
+    shutil.rmtree(out, ignore_errors=True)
+    made, skipped = Counter(), 0
+    for img in sorted((real / "no_tag").rglob("*")):
+        if img.suffix.lower() not in IMG_EXTS:
+            continue
+        if human_only and by_file.get(img.name, {}).get("source") == "greenpt":
+            skipped += 1
+            continue
+        split = split_of(img.name, train_frac, val_frac)
+        made[split] += 1
+        if split == "test":
+            continue
+        for r in range(repeat if split == "train" else 1):
+            stem = f"neg_{img.stem}_{r}"
+            for kind in ("images", "labels"):
+                (out / kind / split).mkdir(parents=True, exist_ok=True)
+            link(img, out / "images" / split / f"{stem}{img.suffix.lower()}")
+            (out / "labels" / split / f"{stem}.txt").write_text("")
+    return made, skipped
 
 
 def bin_of(img: Path, bins, by_file):
@@ -144,6 +188,10 @@ def main():
     ap.add_argument("--train", type=float, default=0.65, help="share of labeled test photos moved to train")
     ap.add_argument("--val", type=float, default=0.15, help="share moved to val (the rest stay test)")
     ap.add_argument("--repeat", type=int, default=10, help="copies of each real crop in the classifier data")
+    ap.add_argument("--neg-out", default="data/det_neg", help="detector negatives (no-tag photos, empty labels)")
+    ap.add_argument("--neg-repeat", type=int, default=3, help="copies of each no-tag photo in the detector's train set")
+    ap.add_argument("--neg-human-only", action="store_true",
+                    help="leave out no-tag photos labeled only by GreenPT (in case one hides a missed sticker)")
     ap.add_argument("--no-split", action="store_true", help="don't move photos, only rebuild the crops")
     ap.add_argument("--split-only", action="store_true",
                     help="only move photos, no crops (the Jetson runs this on the phone app's photos)")
@@ -168,6 +216,11 @@ def main():
         print("dry run: nothing was changed (classifier crops are rebuilt after the split on a real run)")
         return
     by_file = {r["file"]: r for r in rows}
+    neg, neg_skipped = make_negatives(real, Path(args.neg_out), by_file, args.train, args.val,
+                                      args.neg_repeat, args.neg_human_only)
+    print(f"detector negatives (no-tag photos): train {neg['train']} (x{args.neg_repeat} copies each), "
+          f"val {neg['val']}, held out for testing {neg['test']}"
+          + (f", {neg_skipped} GreenPT-only left out" if neg_skipped else ""))
     made, skipped = make_crops(real, cls, Path(args.test_out), bins, by_file, args.repeat, args.dry_run)
     for split in ("train", "val", "test"):
         line = "  ".join(f"{b} {made[(split, b)]}" for b in bins)
