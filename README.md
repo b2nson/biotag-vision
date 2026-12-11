@@ -58,7 +58,7 @@ Run the trained models on the camera:
 .venv/bin/python app/run_bin.py --det models/biotag_det.pt --cls models/biotag_cls.pt --source usb --fullscreen
 ```
 
-- `--source csi` uses the Pi Camera on the CSI connector (the default bin service does this); `--flip 2` turns it if the camera is mounted upside down. `--source usb` uses the first USB webcam. The Jetson numbers CSI cameras in the order it finds them, not by connector: with only one connector turned on in `jetson-io` (e.g. `imx219-C`, the CAM1 port), that camera is `csi`. `csi:1` is only needed when both are on ("Camera IMX219 Dual").
+- `--source usb` uses the first USB webcam (the default bin service does this); `--source csi` for a Pi Camera, where `--flip 2` turns it if the camera is mounted upside down. The Jetson numbers CSI cameras in the order it finds them, not by connector: with only one connector turned on in `jetson-io` (e.g. `imx219-C`, the CAM1 port), that camera is `csi`. `csi:1` is only needed when both are on ("Camera IMX219 Dual").
 - Default is 1280x720 at 60 fps, a native IMX219 mode. With the `.pt` models it runs at about 20-30 FPS.
 - `--no-display --max-frames 150` is a quick check over SSH.
 - After sorting an item, the bin waits for an empty view before counting the next one, so one item isn't counted twice. If you swap items without the view going empty, a different QR code counts as a new item straight away. A different bin counts after 10 steady frames (2× `--stable`). A second item for the same bin with an unreadable tag still needs the empty view.

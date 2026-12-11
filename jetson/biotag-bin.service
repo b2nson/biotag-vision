@@ -1,4 +1,4 @@
-# The smart bin (app/run_bin.py) as a systemd *user* service on the Jetson: Pi Camera on the CSI connector,
+# The smart bin (app/run_bin.py) as a systemd *user* service on the Jetson: USB webcam,
 # TensorRT engines, lid servos on pins 33 (recycle), 15 (landfill), 31 (compost), full screen on the monitor.
 # It starts when the desktop session starts (it needs the screen) and stops with it.
 #
@@ -9,9 +9,9 @@
 #   sudo sed -i 's/^#\?\s*AutomaticLoginEnable.*/AutomaticLoginEnable = true/; s/^#\?\s*AutomaticLogin\s*=.*/AutomaticLogin = biotag/' /etc/gdm3/custom.conf
 #   (check that both lines are under [daemon] in /etc/gdm3/custom.conf)
 # Logs: journalctl --user -u biotag-bin -f
-# Camera: --source csi is the first CSI camera the Jetson finds. With only one CSI port turned on in
+# Camera: --source csi would be the first CSI camera the Jetson finds. With only one CSI port turned on in
 # jetson-io (e.g. imx219-C, the CAM1 port) that camera is csi; with "Dual" on, CAM1 is csi:1.
-# For a USB webcam use --source usb.
+# The bin uses the USB webcam (--source usb); change it to csi for the Pi Camera.
 # The venv must use JetPack's OpenCV (see README "Running on the Jetson"), or the camera won't open.
 [Unit]
 Description=BioTag smart bin (run_bin.py)
@@ -22,7 +22,7 @@ After=graphical-session.target
 WorkingDirectory=%h/repos/BioTag/biotag-vision
 Environment=PYTHONUNBUFFERED=1
 # DISPLAY and XAUTHORITY come from the desktop session
-ExecStart=%h/repos/BioTag/biotag-vision/.venv/bin/python app/run_bin.py --det models/biotag_det.engine --cls models/biotag_cls.engine --source csi --servo --fullscreen
+ExecStart=%h/repos/BioTag/biotag-vision/.venv/bin/python app/run_bin.py --det models/biotag_det.engine --cls models/biotag_cls.engine --source usb --servo --fullscreen
 Restart=on-failure
 RestartSec=5
 
