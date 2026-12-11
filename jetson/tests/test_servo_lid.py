@@ -5,7 +5,7 @@ import time
 from biotag.cameras.simple import MockCamera
 from biotag.config import DEFAULTS
 from biotag.main import App
-from biotag.servo_lid import ServoLid, duty_for
+from biotag.servo_lid import ServoLid, ServoLids, SoftPwm, SoftPwmProcess, duty_for, make_lid
 from tests.test_tag_and_app import empty_frame, frame_with_tag, step_until
 
 
@@ -43,7 +43,7 @@ class FakeGpio:
         assert freq == 50
         return self.pwm
 
-    def cleanup(self):
+    def cleanup(self, pin=None):
         self.cleaned = True
 
 
@@ -139,3 +139,208 @@ def test_reverse_off_turns_the_other_way():
         assert max(gpio.pwm.duties) == duty_for(140, 500, 2400)
     finally:
         lid.stop()
+
+
+class MultiGpio:
+    """Fake Jetson.GPIO for several pins: hardware PWM objects per pin, and a log of output() calls."""
+    BOARD, OUT, LOW, HIGH = "BOARD", "OUT", 0, 1
+
+    def __init__(self):
+        self.pwms, self.setup_calls, self.cleaned, self.outputs = {}, [], [], []
+
+    def setmode(self, mode):
+        self.mode = mode
+
+    def setup(self, pin, direction, initial=None):
+        self.setup_calls.append(pin)
+
+    def PWM(self, pin, freq):
+        assert freq == 50 and pin in (15, 32, 33), f"pin {pin} has no hardware PWM"
+        return self.pwms.setdefault(pin, FakePwm())
+
+    def output(self, pin, value):
+        self.outputs.append((time.perf_counter(), pin, value))
+
+    def cleanup(self, pin=None):
+        self.cleaned.append(pin)
+
+
+def high_pulses(gpio, pin):
+    """Lengths in ms of the HIGH pulses sent on pin."""
+    out, start = [], None
+    for t, p, v in gpio.outputs:
+        if p != pin:
+            continue
+        if v == gpio.HIGH:
+            start = t
+        elif start is not None:
+            out.append(1000 * (t - start))
+            start = None
+    return out
+
+
+def test_soft_pwm_sends_servo_pulses_and_stops_at_duty_zero():
+    gpio = MultiGpio()
+    pwm = SoftPwm(gpio, 31, 50)
+    pwm.start(7.5)                         # 1.5 ms pulse every 20 ms
+    time.sleep(0.25)
+    pwm.ChangeDutyCycle(0)
+    time.sleep(0.05)
+    n = len(high_pulses(gpio, 31))
+    time.sleep(0.1)
+    pwm.stop()
+    pulses = high_pulses(gpio, 31)
+    assert 8 <= n <= 14, n                 # ~12 frames in 0.25 s
+    assert len(pulses) == n                # none after duty 0
+    assert 1.4 <= sorted(pulses)[len(pulses) // 2] <= 2.5   # median pulse near 1.5 ms (sleep overshoots a bit)
+    assert gpio.outputs[-1][1:] == (31, gpio.LOW)
+
+
+def test_default_pins_recycle_33_landfill_15_hardware_compost_31_software():
+    gpio = MultiGpio()
+    lids = make_lid(servo_cfg(), gpio).start()       # default pins: recycle 33, landfill 15, compost 31
+    try:
+        assert set(gpio.pwms) == {33, 15} and lids.lids["C"].software and lids.lids["C"].pin == 31
+        assert lids.open_lid("L") and wait_event(lids) == [["EVT", "CLOSED", "L", "CYCLE"]]
+        assert TOP in gpio.pwms[15].duties and gpio.pwms[33].duties == [REST]
+        before = len(high_pulses(gpio, 31))
+        assert lids.open_lid("C") and wait_event(lids) == [["EVT", "CLOSED", "C", "CYCLE"]]
+        assert len(high_pulses(gpio, 31)) > before + 5
+    finally:
+        lids.stop()
+    assert sorted(gpio.cleaned) == [15, 31, 33]
+
+
+def test_pins_without_hardware_pwm_get_software_pwm():
+    gpio = MultiGpio()
+    cfg = servo_cfg(pins={"R": 33, "L": 31, "C": 29})
+    lids = make_lid(cfg, gpio)
+    assert isinstance(lids, ServoLids)
+    lids.start()
+    try:
+        assert sorted(gpio.setup_calls) == [29, 31, 33]
+        assert not lids.lids["R"].software and lids.lids["L"].software and lids.lids["C"].software
+        assert set(gpio.pwms) == {33}       # only pin 33 used Jetson.GPIO's hardware PWM
+        before = len(high_pulses(gpio, 31))
+        assert lids.open_lid("L")
+        assert wait_event(lids) == [["EVT", "CLOSED", "L", "CYCLE"]]
+        assert len(high_pulses(gpio, 31)) > before + 5     # the landfill servo moved
+        assert gpio.pwms[33].duties == [REST]               # the recycle servo didn't
+        assert lids.open_lid("C") and wait_event(lids) == [["EVT", "CLOSED", "C", "CYCLE"]]
+        assert lids.open_lid("R") and wait_event(lids) == [["EVT", "CLOSED", "R", "CYCLE"]]
+        assert TOP in gpio.pwms[33].duties
+    finally:
+        lids.stop()
+    assert sorted(gpio.cleaned) == [29, 31, 33]
+
+
+def test_bins_without_a_servo_report_closed_and_single_pin_config_still_works():
+    gpio = MultiGpio()
+    lids = make_lid(servo_cfg(pins={"R": 33}), gpio).start()
+    try:
+        assert lids.open_lid("C") and wait_event(lids) == [["EVT", "CLOSED", "C", "NOLID"]]
+    finally:
+        lids.stop()
+    single = make_lid(servo_cfg(pins={}), FakeGpio())
+    assert isinstance(single, ServoLid) and single.pin == 33
+
+
+def test_default_config_has_one_servo_per_bin():
+    assert DEFAULTS["servo"]["pins"] == {"R": 33, "L": 15, "C": 31}
+
+
+class BrokenPinGpio(MultiGpio):
+    """Pin 15's PWM isn't enabled: starting it fails with EINVAL, like on a Jetson without pwm1."""
+
+    def PWM(self, pin, freq):
+        pwm = super().PWM(pin, freq)
+        if pin == 15:
+            def refuse(duty):
+                raise OSError(22, "Invalid argument")
+            pwm.start = refuse
+        return pwm
+
+
+def test_a_servo_that_fails_to_start_is_skipped_and_the_others_still_work():
+    gpio = BrokenPinGpio()
+    lids = make_lid(servo_cfg(), gpio).start()
+    try:
+        assert set(lids.lids) == {"R", "C"} and lids.bins == {"R", "C"} and "L" in lids.failed
+        assert "pin 15" in lids.failed["L"]
+        assert lids.open_lid("L") and wait_event(lids) == [["EVT", "CLOSED", "L", "NOLID"]]
+        assert lids.open_lid("R") and wait_event(lids) == [["EVT", "CLOSED", "R", "CYCLE"]]
+    finally:
+        lids.stop()
+
+
+def test_software_pwm_process_keeps_pulses_exact_while_the_bin_is_busy(tmp_path, monkeypatch):
+    """In-process software PWM stretched 1.45 ms pulses to 6-11 ms while another Python thread was busy
+    (the GIL). The bin runs it in a child process instead, which a busy parent can't slow down."""
+    import os
+    import threading
+    log = tmp_path / "gpio.log"
+    fake = os.path.join(os.path.dirname(__file__), "fake_jetson")
+    monkeypatch.setenv("FAKE_GPIO_LOG", str(log))
+    monkeypatch.setenv("PYTHONPATH", fake + os.pathsep + os.environ.get("PYTHONPATH", ""))
+    stop = threading.Event()
+
+    def busy():
+        while not stop.is_set():
+            sum(range(1000))
+
+    t = threading.Thread(target=busy, daemon=True)
+    t.start()
+    pwm = SoftPwmProcess(31, 50)
+    try:
+        pwm.start(7.25)                     # 1.45 ms, the rest angle
+        time.sleep(1.5)
+        pwm.ChangeDutyCycle(0)
+        time.sleep(0.2)
+    finally:
+        pwm.stop()
+        stop.set()
+    lines = log.read_text().split("\n")
+    assert lines[0] == "setup 31" and "cleanup 31" in lines
+    pulses, start = [], None
+    for line in lines:
+        parts = line.split()
+        if len(parts) == 3 and parts[1] == "31":
+            if parts[2] == "1":
+                start = float(parts[0])
+            elif start is not None:
+                pulses.append(1000 * (float(parts[0]) - start))
+                start = None
+    pulses.sort()
+    assert len(pulses) > 30
+    assert 1.40 <= pulses[len(pulses) // 2] <= 1.55, pulses[len(pulses) // 2]
+    assert pulses[-len(pulses) // 20] < 2.0, pulses[-len(pulses) // 20]   # 95% within 0.55 ms of target
+
+
+def test_real_jetson_software_pins_run_in_a_child_process():
+    lid = ServoLid(servo_cfg(pin=31))      # no gpio passed in = the real Jetson.GPIO path
+    assert lid.software
+
+
+def test_software_pwm_process_survives_systemctl_stop_and_restarts_if_killed(tmp_path, monkeypatch):
+    """systemctl stop sends SIGTERM to the bin and this child at once: the child must keep running so the
+    bin can put the lid back at rest. If it dies anyway, the next command starts it again."""
+    import os
+    import signal
+    fake = os.path.join(os.path.dirname(__file__), "fake_jetson")
+    monkeypatch.setenv("FAKE_GPIO_LOG", str(tmp_path / "gpio.log"))
+    monkeypatch.setenv("PYTHONPATH", fake + os.pathsep + os.environ.get("PYTHONPATH", ""))
+    pwm = SoftPwmProcess(31, 50)
+    try:
+        pwm.start(7.25)
+        time.sleep(0.5)
+        pwm._proc.send_signal(signal.SIGTERM)
+        time.sleep(0.3)
+        assert pwm._proc.poll() is None            # ignored SIGTERM
+        pwm.ChangeDutyCycle(4.6)
+        pwm._proc.kill()
+        pwm._proc.wait()
+        pwm.ChangeDutyCycle(7.25)                  # starts a new process instead of raising
+        assert pwm._proc.poll() is None
+    finally:
+        pwm.stop()
+    assert pwm._proc is None

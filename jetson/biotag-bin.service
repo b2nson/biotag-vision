@@ -1,5 +1,5 @@
 # The smart bin (app/run_bin.py) as a systemd *user* service on the Jetson: USB webcam,
-# TensorRT engines, lid servo on pin 33, full screen on the monitor.
+# TensorRT engines, lid servos on pins 33 (recycle), 15 (landfill), 31 (compost), full screen on the monitor.
 # It starts when the desktop session starts (it needs the screen) and stops with it.
 #
 # Install (as the biotag user, no sudo):

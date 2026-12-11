@@ -3,7 +3,7 @@
     python3 -m biotag.main --config config.yaml
     python3 -m biotag.main --camera zed
     python3 -m biotag.main --camera mock --no-link --headless     (desk test)
-    sudo python3 -m biotag.main --link servo     (Pi Camera + lid servo on pin 33, no ESP32)
+    sudo python3 -m biotag.main --link servo     (Pi Camera + lid servos on pins 33/15/31, no ESP32)
 
 States:  IDLE -> (decision) -> OPEN -> (lid reports closed) -> COOLDOWN -> IDLE
 """
@@ -25,7 +25,7 @@ from .display import Screen, render
 from .esp32_link import Esp32Link, NullLink
 from .materials import Materials
 from .presence import PresenceDetector
-from .servo_lid import ServoLid
+from .servo_lid import make_lid
 from .tag_reader import TagReader
 from .types import Decision, Observation
 
@@ -170,7 +170,7 @@ def main() -> None:
     if args.no_link or not lk["enabled"]:
         link = NullLink()
     elif lk.get("type", "esp32") == "servo":
-        link = ServoLid(cfg["servo"]).start()
+        link = make_lid(cfg["servo"]).start()
     else:
         link = Esp32Link(lk["port"], lk["baud"], lk["ack_timeout_s"], lk["retries"], lk["heartbeat_s"]).start()
         if not link.wait_connected(5.0):

@@ -6,7 +6,9 @@ Pipeline per frame:
   camera -> YOLO26 detector (find tag + condition)
          -> try to decode the tag (QR / Data Matrix)     -> "TAG" decision
          -> else small classifier reads the tag crop     -> "AI" decision
-         -> no tag at all: item classifier looks at the whole frame -> "ITEM" decision
+         -> tag unreadable or no tag, but an item is there: ask GreenPT once per item -> "GREENPT"
+            (in the background; needs a GreenPT key, see app/greenpt.py; --no-greenpt turns it off)
+         -> GreenPT off, failed or unsure: item classifier looks at the whole frame -> "ITEM" decision
                                                          (or "empty": nothing to sort)
          -> else / low confidence                        -> LANDFILL ("when in doubt, throw it out")
   -> show everything on the screen
@@ -20,7 +22,7 @@ Run (on the Jetson, after export_trt.py):
   python app/run_bin.py ... --source usb                     # first USB webcam, whatever /dev/videoN it got
   python app/run_bin.py ... --source csi                     # Pi Camera v2 (IMX219) on CAM0; csi:1 for CAM1
   python app/run_bin.py ... --source csi --flip 2            # camera mounted upside down
-  python app/run_bin.py ... --source csi --servo             # recycle lid servo on Jetson pin 33, no ESP32
+  python app/run_bin.py ... --source csi --servo             # lid servos on Jetson pins 33/15/31, no ESP32
 Test on a laptop with the .pt files and a video/image instead of a camera:
   python app/run_bin.py --det models/biotag_det.pt --cls models/biotag_cls.pt --source test.mp4
 The item classifier (models/biotag_item.*, scripts/train_items.py) is picked up
@@ -32,16 +34,19 @@ import argparse
 import atexit
 import csv
 import json
+import signal
 import sys
 import time
 from collections import Counter, deque
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
 import cv2
 from ultralytics import YOLO
 
-from bin_screen import draw  # the live screen (layout from the Figma design "BioTag Bin Screen")
+from bin_screen import draw, hit  # the live screen (layout from the Figma design "BioTag Bin Screen")
+import greenpt as greenpt_api
 
 try:  # second QR decoder, much better on blurry or stained tags (needs libzbar0)
     from pyzbar import pyzbar as _zbar
@@ -60,19 +65,32 @@ TRASH_LIKE = {"bottle", "wine glass", "cup", "fork", "knife", "spoon", "bowl", "
               "broccoli", "carrot", "hot dog", "pizza", "donut", "cake", "book", "vase", "scissors", "toothbrush"}
 
 
+def parse_servo_pins(text):
+    """"recycle=33,landfill=15,compost=31" -> {"R": 33, "L": 15, "C": 31}."""
+    pins = {}
+    for part in filter(None, (p.strip() for p in text.split(","))):
+        name, _, pin = part.partition("=")
+        if name not in BIN_TO_LETTER or not pin.isdigit():
+            raise SystemExit(f"--servo-pins: bad entry {part!r} (use e.g. recycle=33,landfill=15,compost=31)")
+        pins[BIN_TO_LETTER[name]] = int(pin)
+    if len(set(pins.values())) < len(pins):
+        raise SystemExit("--servo-pins: two bins on the same pin")
+    return pins
+
+
 def make_servo(args):
-    """Lid servo on a Jetson PWM pin, reusing the Jetson app's ServoLid (90 -> 140 -> 90, reversed, by default)."""
+    """One lid servo per bin on the Jetson's header pins, reusing the Jetson app's servo code
+    (90 -> 140 -> 90, reversed, by default). 15, 32 and 33 have hardware PWM; other pins get software PWM."""
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "jetson"))
     from biotag.config import DEFAULTS
-    from biotag.servo_lid import ServoLid
-    bad = [b for b in args.servo_bins.split(",") if b not in BIN_TO_LETTER]
-    if bad:
-        raise SystemExit(f"--servo-bins: unknown bin {bad} (use recycle, compost, landfill)")
-    cfg = dict(DEFAULTS["servo"], pin=args.servo_pin,
-               bins=[BIN_TO_LETTER[b] for b in args.servo_bins.split(",")])
-    lid = ServoLid(cfg).start()
-    print(f"servo lid on pin {lid.pin} for {args.servo_bins}: {lid.rest:.0f} -> {lid.open:.0f} -> {lid.rest:.0f}")
-    atexit.register(lid.stop)          # back to rest and release the pin, however we exit
+    from biotag.servo_lid import ServoLids
+    lid = ServoLids(dict(DEFAULTS["servo"], pins=parse_servo_pins(args.servo_pins))).start()
+    first = next(iter(lid.lids.values()), None)
+    if first:
+        print(f"servo lids: {lid.describe()}; {first.rest:.0f} -> {first.open:.0f} -> {first.rest:.0f}")
+    for b, why in lid.failed.items():    # the bin still runs; that bin's lid just doesn't open
+        print(f"servo lids: no lid for {LETTER_TO_BIN[b]} ({why})")
+    atexit.register(lid.stop)          # back to rest and release the pins, however we exit
     return lid
 
 
@@ -106,7 +124,41 @@ def find_usb_camera():
     """First USB webcam's /dev/videoN. Its index moves (a CSI camera takes /dev/video0),
     so look it up by its USB id instead of guessing a number."""
     ids = sorted(Path("/dev/v4l/by-id").glob("usb-*-video-index0"))
-    return str(ids[0].resolve()) if ids else None
+    if ids:
+        return str(ids[0].resolve())
+    # Some cameras get no by-id link (udev rule missing, or no serial number): find a USB capture node in sysfs.
+    for node in sorted(Path("/sys/class/video4linux").glob("video*"), key=lambda p: int(p.name[5:] or 0)):
+        try:
+            if "/usb" in str((node / "device").resolve()) and (node / "index").read_text().strip() == "0":
+                return f"/dev/{node.name}"
+        except OSError:
+            continue
+    return None
+
+
+def _first_frames(cap, tries=3):
+    """True once the camera hands over a frame. Webcams can need a moment after opening.
+    A read that gets nothing can block for OpenCV's V4L2 timeout (10 s), so only a few tries."""
+    for _ in range(tries):
+        if cap.isOpened() and cap.read()[0]:
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def _open_v4l2(dev, mode):
+    """VideoCapture on dev in mode (fourcc, width, height, fps), or the camera's own default with mode None."""
+    cap = cv2.VideoCapture(dev, cv2.CAP_V4L2)
+    if hasattr(cv2, "CAP_PROP_READ_TIMEOUT_MSEC"):
+        cap.set(cv2.CAP_PROP_READ_TIMEOUT_MSEC, 3000)   # fail a dead mode in 3 s, not 10 (where supported)
+    if mode:
+        fourcc, w, h, f = mode
+        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*fourcc))
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, w)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, h)
+        cap.set(cv2.CAP_PROP_FPS, f)
+    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+    return cap
 
 
 def open_source(src, width, height, fps, flip=0):
@@ -121,12 +173,20 @@ def open_source(src, width, height, fps, flip=0):
         print(f"USB webcam: {dev}")
         src = dev
     if src.isdigit() or src.startswith("/dev/video"):
-        cap = cv2.VideoCapture(int(src) if src.isdigit() else src, cv2.CAP_V4L2)
-        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))  # Arducam USB: MJPG for full fps
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
-        cap.set(cv2.CAP_PROP_FPS, fps)
-        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        dev = int(src) if src.isdigit() else src
+        # Asked-for mode first (Arducam USB: MJPG for full fps). Some webcams (e.g. a Logitech BRIO) send
+        # nothing in a mode they don't really support, so then the common 720p30, then the camera's own default.
+        modes = [("MJPG", width, height, fps), ("MJPG", 1280, 720, 30), None]
+        for i, mode in enumerate(modes):
+            cap = _open_v4l2(dev, mode)
+            if _first_frames(cap):
+                break
+            nxt = "the camera's default mode" if modes[i + 1:] == [None] else "1280x720 30 fps MJPG"
+            if i + 1 < len(modes):
+                print(f"[camera] no frames in {'%sx%s %s fps %s' % (mode[1], mode[2], mode[3], mode[0]) if mode else 'default mode'}; trying {nxt}", flush=True)
+                cap.release()
+        print(f"[camera] {src}: {int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))}x{int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))} "
+              f"at {cap.get(cv2.CAP_PROP_FPS):.0f} fps")
         return cap, False
     p = Path(src)
     if p.suffix.lower() in {".jpg", ".jpeg", ".png", ".bmp"}:
@@ -333,6 +393,136 @@ def boxed_decision(items, tag_decision):
     return (it["bin"], it["src"], it["conf"], "no_tag", 0.0, ""), False
 
 
+class GreenPTStep:
+    """Ask GreenPT once per item, in the background, when the local models can't read a sticker.
+
+    GreenPT takes a second or more and costs money, so it can't run on every frame like the local models.
+    The first frame that needs it is sent; until the answer comes back the bin waits (nothing is sorted).
+    No key, an error, a timeout, a low confidence or the hourly cap: the local decision is used instead.
+    """
+
+    def __init__(self, args):
+        self.args, self.client, self.pool = args, None, None
+        self.sent = deque()          # times of recent requests, for --greenpt-hour
+        self.reset()
+        if args.no_greenpt:
+            return
+        key = greenpt_api.find_key()
+        if not key:
+            print("[greenpt] off: set GREENPT_API_KEY or put the key in capture_app/.greenpt_key")
+            return
+        self.client = greenpt_api.GreenPT(key, args.greenpt_model, args.greenpt_url, timeout=args.greenpt_timeout)
+        self.pool = ThreadPoolExecutor(1, thread_name_prefix="greenpt")
+        print(f"[greenpt] on: {args.greenpt_model} for items the sticker AI can't read "
+              "(camera frames are sent to GreenPT)")
+
+    def reset(self):
+        """Forget the current item (it was sorted, or it left the view)."""
+        self.job, self.started, self.answer = None, 0.0, None   # answer: dict, or False = use the local models
+        self.panel = None   # what the GREENPT THINKS box shows: {"status": "asking" | "failed"}, the answer, or None
+
+    def step(self, decision, frame, now, may_ask=True):
+        """(decision, waiting). Replaces a fallback decision (item AI / unsure) with GreenPT's answer.
+
+        may_ask=False (the item was already sorted): keep using the answer, but don't send a new request.
+        """
+        if self.client is None or decision is None or decision[1] not in ("ITEM", "UNSURE"):
+            return decision, False
+        if self.job is None and self.answer is None and may_ask:
+            while self.sent and now - self.sent[0] > 3600:
+                self.sent.popleft()
+            if len(self.sent) >= self.args.greenpt_hour:
+                print("[greenpt] hourly limit reached, using the local models")
+                self.answer = False
+            else:
+                self.sent.append(now)
+                self.job, self.started = self.pool.submit(self.client.classify_image, frame.copy()), now
+                self.panel = {"status": "asking"}
+        if self.job is not None:
+            if self.job.done():
+                a = self.job.result()
+                self.job = None
+                ok = bool(a) and a["confidence"] >= self.args.greenpt_conf
+                self.answer = a if ok else False
+                self.panel = a or {"status": "failed"}   # a guess too unsure to sort by is still shown
+                print(f"[greenpt] {a['bin']} ({a['item']}, {a['confidence']:.2f})" + ("" if ok else ": too unsure")
+                      if a else "[greenpt] no answer, using the local models")
+            elif now - self.started > self.args.greenpt_timeout + 2:
+                print("[greenpt] timed out, using the local models")
+                self.job, self.answer, self.panel = None, False, {"status": "failed"}
+            else:
+                return None, True
+        if self.answer:
+            a = self.answer
+            return (a["bin"], "GREENPT", a["confidence"], decision[3], decision[4], a["item"]), False
+        return decision, False
+
+
+class Feedback:
+    """After a sort the AI made (anything but a QR code), ask "Is the AI right?" with Right / Wrong buttons.
+
+    Tap or click a button, or press Y / N. The answer goes in logs/feedback.csv (next to --log) and the
+    frame the bin sorted by is saved to data/feedback/<right|wrong>/, for checking and retraining.
+    """
+    FIELDS = ["timestamp", "answer", "bin", "source", "confidence", "tag_condition", "item", "reason", "file"]
+
+    def __init__(self, args):
+        self.on, self.secs = not args.no_feedback, args.feedback_secs
+        self.dir = Path(args.feedback_dir)
+        self.csv = Path(args.log).parent / "feedback.csv"
+        self.pending = None      # (decision, frame, GreenPT answer) waiting for an answer
+        self.until = 0.0         # pending: when the question goes away; answered: when the thanks goes away
+        self.done = ""
+        self.click = None        # (x, y) of the last click, from the mouse callback
+
+    def on_mouse(self, event, x, y, flags, param):
+        if event == cv2.EVENT_LBUTTONDOWN:
+            self.click = (x, y)
+
+    def ask(self, decision, frame, gpt_answer, now):
+        if self.on and decision[1] != "TAG":
+            self.pending, self.until, self.done = (decision, frame.copy(), gpt_answer), now + self.secs, ""
+
+    def handle(self, key, now):
+        """Apply a Y / N key or a click on a button."""
+        click, self.click = self.click, None
+        if self.pending is None:
+            return
+        answer = {ord("y"): "right", ord("n"): "wrong"}.get(key) or (hit(*click) if click else None)
+        if answer:
+            self.save(answer)
+            self.pending, self.done, self.until = None, f"Thanks! Saved as {answer}", now + 2.0
+
+    def save(self, answer):
+        (b, src, conf, cond, _, payload), frame, g = self.pending
+        stamp = datetime.now()
+        folder = self.dir / answer
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / (f"{b}_{src.lower()}_{stamp:%Y%m%d_%H%M%S_%f}"[:-3] + ".jpg")
+        cv2.imwrite(str(path), frame, [cv2.IMWRITE_JPEG_QUALITY, 90])
+        g = g if isinstance(g, dict) and "bin" in g else {}
+        new = not self.csv.exists()
+        self.csv.parent.mkdir(parents=True, exist_ok=True)
+        with open(self.csv, "a", newline="") as f:
+            w = csv.writer(f)
+            if new:
+                w.writerow(self.FIELDS)
+            w.writerow([stamp.isoformat(timespec="seconds"), answer, b, src, f"{conf:.3f}", cond,
+                        g.get("item", ""), g.get("reason", ""), str(path)])
+        print(f"[feedback] {answer}: {b} via {src} -> {path}")
+
+    def screen(self, state, now):
+        """Put the question (or the thanks) on the screen; drop it when its time is up."""
+        if self.pending is not None and now > self.until:
+            self.pending = None
+        if self.done and now > self.until:
+            self.done = ""
+        state["ask"] = self.pending is not None
+        if self.pending is not None and self.pending[2] and not state.get("greenpt"):
+            state["greenpt"] = self.pending[2]     # keep GreenPT's answer up while asking about it
+        state["ask_done"] = self.done
+
+
 # -------------------------------------------------------------------- main
 def main():
     ap = argparse.ArgumentParser()
@@ -363,20 +553,35 @@ def main():
                     help="also box each item with this detector (yolo26s.pt / .engine, or our own) and pick a bin per box; "
                          "sorts only when everything in view goes in the same bin")
     ap.add_argument("--item-box-conf", type=float, default=0.40, help="--item-boxes: confidence needed to box an item")
+    ap.add_argument("--no-greenpt", action="store_true", help="never ask GreenPT (items are judged on the Jetson only)")
+    ap.add_argument("--greenpt-model", default=greenpt_api.DEFAULT_MODEL, help="GreenPT vision model")
+    ap.add_argument("--greenpt-url", default=greenpt_api.DEFAULT_URL)
+    ap.add_argument("--greenpt-timeout", type=float, default=8.0, help="seconds to wait for GreenPT before using the local models")
+    ap.add_argument("--greenpt-conf", type=float, default=0.0,
+                    help="GreenPT confidence needed to use its answer (default 0: GreenPT always decides when asked)")
+    ap.add_argument("--greenpt-hour", type=int, default=120, help="most GreenPT requests per hour (cost guard)")
+    ap.add_argument("--no-feedback", action="store_true", help="don't ask \"Is the AI right?\" after a sort")
+    ap.add_argument("--feedback-secs", type=float, default=15.0, help="how long the Right / Wrong buttons stay up")
+    ap.add_argument("--feedback-dir", default=str(Path(__file__).resolve().parents[1] / "data" / "feedback"),
+                    help="where Right / Wrong photos are saved")
     ap.add_argument("--stable", type=int, default=5, help="frames a decision must hold before sorting")
     ap.add_argument("--no-decode", action="store_true", help="skip QR decoding, always use the classifier")
     ap.add_argument("--serial", default=None, help="ESP32 port, e.g. /dev/ttyUSB0 or /dev/ttyACM0")
     ap.add_argument("--baud", type=int, default=115200)
     ap.add_argument("--servo", action="store_true",
-                    help="cycle a lid servo on a Jetson PWM pin (90 -> 140 -> 90) when an item is sorted")
-    ap.add_argument("--servo-pin", type=int, default=33, help="BOARD pin with PWM enabled (15, 32 or 33)")
-    ap.add_argument("--servo-bins", default="recycle", help="bins that cycle the servo, comma separated")
+                    help="cycle the sorted bin's lid servo on the Jetson's header pins (90 -> 140 -> 90)")
+    ap.add_argument("--servo-pins", default="recycle=33,landfill=15,compost=31",
+                    help="BOARD pin of each bin's servo; a bin left out has no lid. 15, 32 and 33 have hardware "
+                         "PWM, other pins get software PWM")
     ap.add_argument("--trigger", action="store_true", help="decide only after the ESP32 sends 'B' (beam broken)")
     ap.add_argument("--fullscreen", action="store_true")
     ap.add_argument("--no-display", action="store_true")
     ap.add_argument("--max-frames", type=int, default=0, help="stop after N frames (testing)")
     ap.add_argument("--log", default="logs/scan_events.csv")
     args = ap.parse_args()
+    # systemctl stop sends SIGTERM, which by default kills Python without running atexit, so the lid
+    # servos kept getting pulses and their pins stayed claimed ("channel already in use"). Exit cleanly instead.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
 
     bins = Path(args.bins).read_text().split() if Path(args.bins).exists() else ["compost", "landfill", "recycle"]
     det = YOLO(args.det, task="detect")
@@ -384,7 +589,11 @@ def main():
     codes = load_rcycl_codes(args.codes)
     item = load_item_model(args)
     box_model, box_keep = load_item_boxes(args, item)
+    gpt = GreenPTStep(args)
+    fb = Feedback(args)
     qr = cv2.QRCodeDetector()
+    if _zbar is None and not args.no_decode:
+        print("[qr] WARNING: %s" % "pyzbar/libzbar0 missing: QR codes are read by OpenCV alone, which can't read some stickers (e.g. Celsius, GloryBee, Tapatio). Install: sudo apt install libzbar0 && pip install pyzbar")
     ser = Serial(args.serial, args.baud)
     lid = make_servo(args) if args.servo else None
 
@@ -407,6 +616,10 @@ def main():
     want_full = args.fullscreen and not args.no_display  # the f key flips it
     if not args.no_display:
         cv2.namedWindow(win, cv2.WINDOW_NORMAL)
+        try:
+            cv2.setMouseCallback(win, fb.on_mouse)   # touchscreen taps arrive as left clicks
+        except cv2.error as e:                       # no clicks: the Y / N keys still answer
+            print(f"[feedback] no mouse/touch input ({e.err}); use the Y / N keys")
         if args.fullscreen:
             cv2.setWindowProperty(win, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
 
@@ -421,15 +634,21 @@ def main():
     trigger_until = 0.0
     trigger_votes = []
     t_prev, fps, n = time.time(), 0.0, 0
+    missed = 0            # live camera: frames in a row that didn't arrive
 
     while True:
         frame = cap.copy() if still else cap.read()[1]
         if frame is None:
             if isinstance(args.source, str) and Path(args.source).is_file():
                 break  # end of a test video
+            missed += 1
+            if missed < 5:   # a dropped frame or two (USB hiccup) isn't worth restarting the bin for
+                time.sleep(0.05)
+                continue
             # A live camera that stops sending frames is a failure, not a clean exit, so the
             # biotag-bin service (Restart=on-failure) starts the bin again.
             raise SystemExit(f"camera {args.source} stopped sending frames after {n} frames")
+        missed = 0
         n += 1
 
         # ---- detect
@@ -474,6 +693,9 @@ def main():
         # ---- decide when to actually sort
         now = time.time()
         commit = None
+        waiting = False
+        if not args.trigger:               # an item the local models can't read: GreenPT comes next
+            decision, waiting = gpt.step(decision, frame, now, may_ask=armed)
         if args.trigger:
             if ser.beam_broken():
                 trigger_until, trigger_votes = now + 0.6, []
@@ -498,8 +720,8 @@ def main():
                 new_code = bool(decision[5]) and last is not None and decision[5] != last[5]
                 if steady and (armed or new_code or other_frames >= 2 * args.stable):
                     commit, armed, other_frames = decision, False, 0
-            elif mixed:                    # items for different bins: not empty, but nothing to sort yet
-                empty_frames = other_frames = 0
+            elif mixed or waiting:         # items for different bins, or waiting for GreenPT: not empty,
+                empty_frames = other_frames = 0  # but nothing to sort yet
                 history.clear()
             else:
                 empty_frames += 1
@@ -507,32 +729,47 @@ def main():
                 history.clear()
                 if empty_frames >= 8:
                     armed = True
+                    gpt.reset()
 
+        if armed and not args.trigger and (decision or waiting or mixed):
+            fb.pending = None              # a new item is in view: the question was about the last one
         if commit:
             last = commit
+            if commit[1] in ("TAG", "AI"):  # a sticker was read: a different item from the one GreenPT saw
+                gpt.reset()
             b, src, conf, cond, dconf, payload = commit
             counts[b] += 1
             ser.send_bin(b, counts)
-            if lid is not None and b in args.servo_bins.split(","):
+            if lid is not None and BIN_TO_LETTER[b] in lid.bins:   # each bin has its own servo
                 if not lid.open_lid(BIN_TO_LETTER[b]):
-                    print("[servo] lid still cycling, skipped")
+                    print(f"[servo] {b} lid still cycling, skipped")
             log.writerow([datetime.now().isoformat(timespec="seconds"), b, src, f"{conf:.3f}", cond, f"{dconf:.3f}", payload])
             logf.flush()
+            fb.ask(commit, frame, gpt.panel if src == "GREENPT" else None, now)
             state["banner_bin"] = b
             state["banner_sub"] = {"TAG": "Read from BioTag", "AI": "Read by AI (tag unreadable)",
                                    "UNSURE": "Unsure: when in doubt, landfill",
                                    "ITEM": "No tag: AI looked at the item",
+                                   "GREENPT": "GreenPT identified the item",
                                    "NO_TAG": "No tag found"}.get(src, src)
             banner_until = now + 2.0
             print(f"[sorted] {b:<9} via {src:<6} conf={conf:.2f} tag={cond}")
-        elif now > banner_until and armed:  # not armed = the sorted item is still there, keep showing its bin
+        elif now > banner_until and armed and fb.pending is None:  # not armed = the sorted item is still there,
+            # keep showing its bin; same while the bin asks whether the AI was right
             state.pop("banner_bin", None)
-            state["banner_sub"] = "Place an item under the camera"
+            state["banner_sub"] = "Asking GreenPT about this item" if waiting else "Place an item under the camera"
 
+        # The GREENPT THINKS box: GreenPT's answer for the item in view (hidden once a sticker is read).
+        state["greenpt"] = gpt.panel if waiting or not decision or decision[1] not in ("TAG", "AI") else None
         if decision:
             b, src, conf, cond, dconf, payload = decision
-            read_by = {"TAG": "BioTag", "AI": "Sticker AI", "ITEM": "Item AI", "UNSURE": "Unsure"}.get(src, src)
-            if cond == "no_tag":
+            read_by = {"TAG": "BioTag", "AI": "Sticker AI", "ITEM": "Item AI", "UNSURE": "Unsure",
+                       "GREENPT": "GreenPT"}.get(src, src)
+            if src == "GREENPT":           # payload holds the item GreenPT named
+                state["info"] = (["BioTag: None in view"] if cond == "no_tag" else
+                                 [f"Tag found: {dconf:.0%}", "Tag read: Unsure"]) \
+                                + ["Read by: GreenPT"]   # bin and confidence are in the GREENPT THINKS box
+            elif cond == "no_tag":
                 state["info"] = ["BioTag: None in view", "Read by: Item AI", f"Bin guess: {b.capitalize()} {conf:.0%}"]
             else:
                 state["info"] = [f"Tag found: {dconf:.0%}", f"Condition: {cond.replace('biotag_', '').capitalize()}",
@@ -540,8 +777,12 @@ def main():
                                 + ([f"Code: {payload}"] if payload else [])
         elif mixed:
             state["info"] = ["Items: Different bins", "Tip: One at a time, please"]
+        elif waiting:
+            state["info"] = ["Item: In view", "Read by: GreenPT"]
         else:
             state["info"] = ["BioTag: None in view"]
+
+        fb.screen(state, now)
 
         dt = time.time() - t_prev
         t_prev = time.time()
@@ -558,6 +799,7 @@ def main():
                     cv2.setWindowProperty(win, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_NORMAL)
                     cv2.setWindowProperty(win, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
             key = cv2.waitKey(1) & 0xFF
+            fb.handle(key, time.time())
             if key in (ord("q"), 27):
                 break
             if key == ord("r"):

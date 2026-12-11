@@ -20,6 +20,7 @@ take over and the screen can say why.
 from __future__ import annotations
 
 import json
+import logging
 from functools import lru_cache
 from pathlib import Path
 from typing import Dict, Iterator, Optional, Tuple
@@ -74,8 +75,13 @@ def parse_payload(text: str, prefix: str = "BT1") -> Optional[Tag]:
     return Tag(item_id=item_id, material=material.upper(), bin=bin_id, raw=text.strip())
 
 
+ZBAR_MISSING = "pyzbar/libzbar0 missing: QR codes are read by OpenCV alone, which can't read some stickers (e.g. Celsius, GloryBee, Tapatio). Install: sudo apt install libzbar0 && pip install pyzbar"
+
+
 class TagReader:
     def __init__(self, prefix: str = "BT1", enhance: bool = True):
+        if _zbar is None:
+            logging.getLogger("biotag.tag").warning(ZBAR_MISSING)
         self.prefix = prefix
         self.enhance = enhance
         self._qr = cv2.QRCodeDetector()

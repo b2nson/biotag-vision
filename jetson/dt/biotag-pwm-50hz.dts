@@ -1,0 +1,62 @@
+/*
+ * Slow down the three lid servo PWMs so each can make a 50 Hz servo signal:
+ *   pin 33 (recycle)  = pwm5 @ 32c0000
+ *   pin 15 (landfill) = pwm1 @ 3280000
+ *   pin 32 (compost)  = pwm7 @ 32e0000
+ *
+ * By default these run from a 408 MHz clock, and the Tegra PWM divider can't
+ * get below ~195 Hz from that (enable fails with EINVAL at 50 Hz). This moves
+ * them to clk_m (19.2 MHz), which reaches down to ~9 Hz.
+ * It replaces biotag-pwm5-50hz.dtbo (pin 33 only): use one or the other.
+ *
+ * Clock IDs are from dt-bindings/clock/tegra234-clock.h (PWM1 105, PWM5 109,
+ * PWM7 111, CLK_M 14); 3 is the BPMP phandle on this board
+ * (cat /proc/device-tree/bpmp/phandle).
+ *
+ * Check the addresses first: ls -l /sys/class/pwm/ should list pwmchips for
+ * 3280000.pwm, 32c0000.pwm and 32e0000.pwm.
+ *
+ * Build and install (on the Jetson):
+ *   dtc -@ -I dts -O dtb -o biotag-pwm-50hz.dtbo biotag-pwm-50hz.dts
+ *   sudo cp biotag-pwm-50hz.dtbo /boot/
+ *   then in /boot/extlinux/extlinux.conf, on the OVERLAYS line, replace
+ *   /boot/biotag-pwm5-50hz.dtbo with /boot/biotag-pwm-50hz.dtbo, and reboot.
+ */
+/dts-v1/;
+/plugin/;
+
+/ {
+	overlay-name = "BioTag pwm1 pwm5 pwm7 50 Hz clock";
+	compatible = "nvidia,p3768-0000+p3767-0000", "nvidia,p3768-0000+p3767-0001",
+		     "nvidia,p3768-0000+p3767-0003", "nvidia,p3768-0000+p3767-0004",
+		     "nvidia,p3768-0000+p3767-0005", "nvidia,p3768-0000+p3767-0000-super",
+		     "nvidia,p3768-0000+p3767-0001-super", "nvidia,p3768-0000+p3767-0003-super",
+		     "nvidia,p3768-0000+p3767-0004-super", "nvidia,p3768-0000+p3767-0005-super";
+
+	fragment@0 {
+		target-path = "/bus@0/pwm@32c0000";	/* pin 33 */
+		__overlay__ {
+			assigned-clocks = <3 109>;		/* TEGRA234_CLK_PWM5 */
+			assigned-clock-parents = <3 14>;	/* TEGRA234_CLK_CLK_M */
+			assigned-clock-rates = <19200000>;
+		};
+	};
+
+	fragment@1 {
+		target-path = "/bus@0/pwm@3280000";	/* pin 15 */
+		__overlay__ {
+			assigned-clocks = <3 105>;		/* TEGRA234_CLK_PWM1 */
+			assigned-clock-parents = <3 14>;
+			assigned-clock-rates = <19200000>;
+		};
+	};
+
+	fragment@2 {
+		target-path = "/bus@0/pwm@32e0000";	/* pin 32 */
+		__overlay__ {
+			assigned-clocks = <3 111>;		/* TEGRA234_CLK_PWM7 */
+			assigned-clock-parents = <3 14>;
+			assigned-clock-rates = <19200000>;
+		};
+	};
+};

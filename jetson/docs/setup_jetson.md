@@ -49,7 +49,7 @@ start-up and on screen.
 python3 -m biotag.main                 # uses config.yaml
 python3 -m biotag.main --camera zed    # override the camera
 python3 -m biotag.main --port /dev/ttyUSB0
-python3 -m biotag.main --link servo    # recycle lid servo on Jetson pin 33, no ESP32 (may need sudo)
+python3 -m biotag.main --link servo    # lid servos on Jetson pins 33 (recycle), 15 (landfill), 31 (compost), no ESP32 (may need sudo)
 ```
 
 Press `q` in the window to quit. Every decision is appended to

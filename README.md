@@ -12,7 +12,8 @@ A camera on an NVIDIA Jetson Orin Nano finds the BioTag sticker on an item and d
 
 1. Read the tag's code when it's visible.
 2. If it can't be read, a YOLO model finds the tag and a small classifier reads it.
-3. If the model isn't confident, send the item to landfill ("when in doubt, throw it out").
+3. If the sticker can't be read, or there is no sticker, ask GreenPT (a vision AI) what the item is. Without GreenPT, the item classifier on the Jetson guesses from the whole frame.
+4. If nothing is confident, send the item to landfill ("when in doubt, throw it out").
 
 ## What's here
 
@@ -75,7 +76,9 @@ python3 -m venv --system-site-packages .venv-tf      # JetPack OpenCV and NumPy 
 
 Installing TensorFlow into `.venv` gives TensorFlow 2.22, and the script crashes on start with "compiled against NumPy C-API version 0x12" and a segmentation fault.
 
-To run it all the time, it's the user service `biotag-bin` ([jetson/biotag-bin.service](jetson/biotag-bin.service)), with the TensorRT engines and the lid servo. It starts with the desktop session, so the Jetson logs in to the desktop automatically (GDM autologin) and has screen lock, blanking and sleep turned off. Install steps are at the top of the service file.
+To run it all the time, it's the user service `biotag-bin` ([jetson/biotag-bin.service](jetson/biotag-bin.service)), with the TensorRT engines and the lid servos. It starts with the desktop session, so the Jetson logs in to the desktop automatically (GDM autologin) and has screen lock, blanking and sleep turned off. Install steps are at the top of the service file.
+
+**Lid servos:** with `--servo`, each bin has its own servo on the Jetson's 40-pin header: **recycle on pin 33, landfill on pin 15, compost on pin 31**. Sorting an item turns that bin's servo 90 -> 140 -> 90 degrees. Pins 33 and 15 have hardware PWM. Turn it on once with `sudo /opt/nvidia/jetson-io/jetson-io.py` (pin 33 = pwm5, 15 = pwm1), then reboot. Pin 31 has no hardware PWM, so compost uses software PWM, timed by a small separate process so the bin's main loop can't stretch the pulses. It's slightly less smooth, and its pulses stop while the lid rests. (Compost was on pin 32, but on our board pin 32's signal didn't reach the servo.) The hardware pins also need the 50 Hz clock overlay [jetson/dt/biotag-pwm-50hz.dts](jetson/dt/biotag-pwm-50hz.dts) (install steps at its top); without it they fail with "refused 50 Hz (EINVAL)". A servo that fails to start leaves that bin without a lid, and the bin keeps running. Change the pins with `--servo-pins recycle=33,landfill=15,compost=31`; a bin left out has no lid. Pins without hardware PWM also work, with software PWM, which is a little jittery.
 
 ```bash
 systemctl --user status biotag-bin      # on the Jetson
@@ -167,7 +170,26 @@ Every percentage shows its photo count and a 95% confidence interval. The script
 
 ## Items with no BioTag (item classifier)
 
-A third model, `models/biotag_item.pt`, looks at the whole camera frame and says which bin the item belongs in, or `empty` when nothing is there. `run_bin.py` uses it only when the detector finds no BioTag, so the order is: QR code, then sticker classifier, then item classifier, then landfill if unsure. It loads automatically when it sits next to `--cls` with the same file type (`biotag_item.pt` beside `biotag_cls.pt`, or `.engine` beside `.engine`). `--no-item` turns it off.
+A third model, `models/biotag_item.pt`, looks at the whole camera frame and says which bin the item belongs in, or `empty` when nothing is there. `run_bin.py` uses it to tell when an item is there and, when GreenPT is off or can't answer, to pick the bin. The order is: QR code, then sticker classifier, then GreenPT, then item classifier, then landfill if unsure. It loads automatically when it sits next to `--cls` with the same file type (`biotag_item.pt` beside `biotag_cls.pt`, or `.engine` beside `.engine`). `--no-item` turns it off.
+
+### GreenPT on the bin
+
+When the sticker classifier is unsure, or there's no sticker but an item is there, `run_bin.py` sends one camera frame to GreenPT (the same `glm-5.3-flash` model as the capture app) and sorts by its answer. The key setup is the same as for the capture app: `capture_app/.greenpt_key` or `GREENPT_API_KEY`. Without a key, the bin works as before.
+
+- GreenPT is asked **once per item**, in the background. While it answers (usually a second or two), the screen shows "Asking GreenPT about this item" and nothing is sorted.
+- GreenPT's answer is final, however sure it is. Set `--greenpt-conf` (default 0) to use the item classifier when GreenPT is less sure than that.
+- No answer within `--greenpt-timeout` seconds (8), or an error: the item classifier decides instead.
+- `--greenpt-hour` (120) caps the requests per hour, to control cost. After that, the item classifier decides until the hour is up.
+- A **GreenPT thinks** box under the details shows GreenPT's bin, how sure it is, the item and its reason, or "Looking at the item…" while it answers. The item also goes in the `payload` column of `logs/scan_events.csv`, with `source` set to `GREENPT`.
+- `--no-greenpt` turns it off. Turn it off if camera frames must not leave the Jetson: they are sent to GreenPT's servers. It isn't used with `--trigger`.
+
+### Is the AI right?
+
+After every sort that wasn't read from a QR code (sticker AI, GreenPT, item classifier or unsure), the bin screen asks **Is the AI right?** with two buttons, **Right** and **Wrong**. Tap one on a touchscreen, click it with a mouse, or press **Y** or **N** on a keyboard.
+
+- Each answer is added to `logs/feedback.csv` (next to `--log`): the time, the answer, the bin, who decided it, its confidence, and GreenPT's item and reason. The camera frame the bin sorted by is saved to `data/feedback/right/` or `data/feedback/wrong/`. Use the wrong ones to see what the models get wrong, and label them for retraining.
+- The buttons stay up for `--feedback-secs` seconds (15), or until the next item is placed. The result card stays on screen while they're up.
+- `--no-feedback` hides them. `--feedback-dir` changes where the photos go.
 
 ### Boxes around items
 

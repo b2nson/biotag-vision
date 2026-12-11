@@ -10,6 +10,10 @@ used by the other bin app's screen, jetson/biotag/display.py.
   state["banner_bin"]  bin just sorted (shows the colored result card), or absent for "Ready"
   state["banner_sub"]  line under the big word
   state["info"]        detail rows, "Label: value" strings
+  state["greenpt"]     GreenPT's answer {"bin", "confidence", "item", "reason"}, or {"status": "asking" | "failed"},
+                       shown in a GREENPT THINKS box under the details; absent / None = no box
+  state["ask"]         True: show the "Is the AI right?" Right / Wrong buttons (rects in ASK_BUTTONS)
+  state["ask_done"]    text shown in their place once answered, e.g. "Thanks! Saved as right"
 """
 from __future__ import annotations
 
@@ -291,6 +295,70 @@ def details(canvas, txt, y, rows, heading="DETAILS", max_rows=6):
     return y
 
 
+def greenpt_section(canvas, txt, y, bottom, g):
+    """The GREENPT THINKS box, as in the phone app: bin and confidence, the item, then the reason
+    wrapped in as many lines as fit above bottom (the last one ends in "..." if it is cut short)."""
+    px, right = PANEL_X, PANEL_X + PANEL_W
+    if y + 9 + 13 + 16 > bottom:
+        return
+    txt.add(px, y, "GREENPT THINKS", "semibold", 12, C["muted"], tracking=0.10)
+    y += 9 + 13
+    if "bin" not in g:
+        note = "Looking at the item\u2026" if g.get("status") == "asking" else "No answer"
+        txt.add(px, y, note, "medium", 15, C["muted"])
+        return
+    cv2.circle(canvas, (px + 5, y + 6), 5, bin_color(g["bin"]), -1, cv2.LINE_AA)
+    txt.add(px + 22, y, g["bin"].upper(), "bold", 16, C["text"], tracking=0.02)
+    txt.add(right, y, f"{g['confidence']:.0%} sure", "semibold", 15, C["text"], align="right")
+    y += 12 + 12
+    item = g.get("item", "")
+    if item and y + 14 <= bottom:
+        txt.add(px, y, txt.fit(item[0].upper() + item[1:], "semibold", 14, PANEL_W), "semibold", 14, C["text"])
+        y += 10 + 10
+    words = g.get("reason", "").split()
+    while words and y + 14 <= bottom:
+        last = y + 18 + 14 > bottom
+        n = len(words)
+        while n > 1 and txt.width(" ".join(words[:n]), "medium", 13) > PANEL_W:
+            n -= 1
+        line = " ".join(words if last else words[:n])
+        txt.add(px, y, txt.fit(line, "medium", 13, PANEL_W), "medium", 13, C["muted"])
+        words = [] if last else words[n:]
+        y += 18
+
+
+ASK_H = 48                                        # Right / Wrong buttons, just above the session counts
+ASK_Y = H - PAD - 8 - (3 * 32 - 2) - 10 - 18 - 9 - 16 - ASK_H
+ASK_W = (PANEL_W - 12) // 2
+ASK_BUTTONS = {"right": (PANEL_X, ASK_Y, ASK_W, ASK_H),
+               "wrong": (PANEL_X + PANEL_W - ASK_W, ASK_Y, ASK_W, ASK_H)}   # x, y, w, h on the 1280x720 screen
+ASK_TOP = ASK_Y - 9 - 8                           # where the "IS THE AI RIGHT?" overline starts
+
+
+def hit(x, y):
+    """"right", "wrong" or None for a click at (x, y) on the 1280x720 screen."""
+    for name, (bx, by, bw, bh) in ASK_BUTTONS.items():
+        if bx <= x < bx + bw and by <= y < by + bh:
+            return name
+    return None
+
+
+def ask_buttons(canvas, txt, done=""):
+    """The "Is the AI right?" question: two big buttons (keys Y / N), or the thank-you line once answered."""
+    px, right = PANEL_X, PANEL_X + PANEL_W
+    txt.add(px, ASK_TOP, "IS THE AI RIGHT?", "semibold", 12, C["muted"], tracking=0.10)
+    if done:
+        rrect(canvas, px, ASK_Y, PANEL_W, ASK_H, 10, C["surface"])
+        txt.add(px + PANEL_W // 2, ASK_Y + ASK_H // 2 - 6, txt.fit(done, "semibold", 16, PANEL_W - 24), "semibold", 16,
+                C["text"], align="center")
+        return
+    txt.add(right, ASK_TOP, "KEYS Y / N", "semibold", 12, C["muted"], align="right", tracking=0.10)
+    for name, label, color in (("right", "Right", C["compost"]), ("wrong", "Wrong", C["error"])):
+        x, y, w, h = ASK_BUTTONS[name]
+        rrect(canvas, x, y, w, h, 10, color)
+        txt.add(x + w // 2, y + h // 2 - 8, label, "bold", 18, (255, 255, 255), align="center")
+
+
 def dot_rows(canvas, txt, y, rows):
     """Rows of colored dot + name + value on the right, 32 px apart: (color, name, value)."""
     px, right = PANEL_X, PANEL_X + PANEL_W
@@ -361,7 +429,13 @@ def draw(frame, dets, state, counts, fps, canvas_size=(W, H), items=()):
         y = result_card(canvas, txt, y, bin_color(cur), "PUT IT IN", cur.upper(), sub)
     else:
         y = result_card(canvas, txt, y, None, "WAITING", "Ready", sub)
-    details(canvas, txt, y, [_split(line) for line in state.get("info", [])])
+    y = details(canvas, txt, y, [_split(line) for line in state.get("info", [])])
+    asking = bool(state.get("ask") or state.get("ask_done"))
+    if state.get("greenpt"):
+        greenpt_section(canvas, txt, y + 12, (ASK_TOP - 12) if asking else bottom_top(3, bar=True) - 16,
+                        state["greenpt"])
+    if asking:
+        ask_buttons(canvas, txt, state.get("ask_done", ""))
 
     y = bottom_top(3, bar=True)                   # session counts, pinned to the bottom
     total = sum(counts.get(b, 0) for b in BINS)
