@@ -169,6 +169,7 @@
       <button class="menubtn" id="menuBtn" aria-label="Menu" aria-expanded="false" hidden><i></i><i></i><i></i></button>
       <div class="menu" id="menu" hidden>
         <button id="historyBtn">History</button>
+        <button id="reportsBtn" hidden>Model reports</button>
       </div>
     </div>
   </header>
@@ -661,6 +662,7 @@ const PAGE = 50;
 const needsWork = (r) => r.bin === "unlabeled" || r.split === "needs_box";
 const editable = (r) => ["test", "needs_box", "no_tag"].includes(r.split);  // train/val belong to prepare_real.py
 
+$("reportsBtn").addEventListener("click", () => { location.href = "/reports"; });
 $("historyBtn").addEventListener("click", () => { setMenu(false); H.shown = PAGE; H.scroll = 0; openHistory(); });
 $("histBack").addEventListener("click", () => show("camera"));
 $("histDone").addEventListener("click", () => openHistory());
@@ -791,6 +793,7 @@ $("histList").addEventListener("click", async (e) => {
       $("conn").dataset.admin = "1";
     }
   } catch (e) { /* older server: act as admin */ }
+  $("reportsBtn").hidden = !ADMIN;  // the evaluation reports are for the admin only
   $("menuBtn").hidden = false;
   paintAuto();
   startCamera();

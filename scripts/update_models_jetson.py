@@ -20,13 +20,17 @@ models/incoming/ (scripts/send_to_jetson.py) and then runs this. Steps:
      the old engine is kept in models/previous/.
   5. Restart the bin if it runs as the user service biotag-bin, and the
      phone app if it runs as the user service biotag-capture.
+  6. Write the full evaluation report with the engines now in use
+     (scripts/evaluate.py: confusion matrices, precision / recall / F1,
+     response times on this Jetson). The phone app shows it to the admin at
+     /reports. --no-report skips it.
 
 Every run appends a line to logs/model_updates.log. Engines are not tracked
 by git, so git pull keeps working.
 
   python scripts/update_models_jetson.py              # normal run
   python scripts/update_models_jetson.py --force      # keep new engines even if worse
-  python scripts/update_models_jetson.py --eval-only  # just score the current engines
+  python scripts/update_models_jetson.py --eval-only  # just score the current engines (and write the report)
 """
 import argparse
 import csv
@@ -34,6 +38,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import time
 from datetime import datetime
 from pathlib import Path
@@ -161,6 +166,21 @@ def restart_bin():
     return "; ".join(notes)
 
 
+def write_report():
+    """Full evaluation of the engines now in models/ (scripts/evaluate.py). Never fails the update."""
+    say("writing the evaluation report (scripts/evaluate.py, a few minutes) ...")
+    try:
+        r = subprocess.run([sys.executable, str(ROOT / "scripts" / "evaluate.py"), "--real", str(REAL), "--synthetic", "0"],
+                           cwd=ROOT, capture_output=True, text=True, timeout=3600)
+    except (OSError, subprocess.SubprocessError) as e:
+        return f"report: failed ({e})"
+    line = next((ln for ln in r.stdout.splitlines() if ln.startswith("report:")), None)
+    if r.returncode or not line:
+        tail = (r.stderr or r.stdout).strip().splitlines()[-1:] or ["no output"]
+        return f"report: failed (exit {r.returncode}: {tail[0]})"
+    return line + "  (phone app: /reports)"
+
+
 def deploy_item():
     """Build and install the item classifier engine if one was sent. Returns a note for the log."""
     pt = INCOMING / "biotag_item.pt"
@@ -187,6 +207,7 @@ def main():
     ap.add_argument("--force", action="store_true", help="keep the new engines even if they score lower")
     ap.add_argument("--eval-only", action="store_true", help="only score the current engines")
     ap.add_argument("--keep-incoming", action="store_true", help="don't delete models/incoming/ afterwards")
+    ap.add_argument("--no-report", action="store_true", help="don't write the evaluation report at the end")
     args = ap.parse_args()
 
     items = test_set()
@@ -198,6 +219,8 @@ def main():
         if not have_cur:
             raise SystemExit("no current engines in models/")
         say("current engines: " + fmt(evaluate(cur["det"], cur["cls"], items) if items else None))
+        if not args.no_report:
+            say(write_report())
         return
 
     pts = {k: INCOMING / f"{n}.pt" for k, n in NAMES.items()}
@@ -252,6 +275,9 @@ def main():
              "item": item_note}
     with LOG.open("a") as f:
         f.write(json.dumps(entry) + "\n")
+    if not args.no_report:
+        entry["report"] = write_report()
+        say(entry["report"])
     print("RESULT " + json.dumps(entry), flush=True)
 
 

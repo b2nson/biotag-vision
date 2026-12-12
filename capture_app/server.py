@@ -102,6 +102,8 @@ NO_TAG = "no_tag"   # condition and split for items with no sticker at all
 SPLITS = ["test", "needs_box", NO_TAG]
 MAX_ITEM_BOXES = 20
 NAME_RE = re.compile(r"[a-z0-9_-]+\.jpg")
+REPORTS = ROOT / "reports"  # scripts/evaluate.py writes reports/eval_<date>_<time>/report.html here
+REPORT_RE = re.compile(r"eval_\d{8}_\d{4}")
 MAX_UPLOAD = 25 * 1024 * 1024
 
 PUBLIC_MAX_UPLOAD = 8 * 1024 * 1024
@@ -282,6 +284,46 @@ def clean_photo(data: bytes) -> bytes:
     if not ok:
         raise ValueError("could not read the photo")
     return jpg.tobytes()
+
+
+# ----------------------------------------------------------- model reports
+def reports_page() -> bytes:
+    """List of model evaluation reports, newest first, with the headline numbers from reports/history.csv."""
+    runs = sorted((d.name for d in REPORTS.glob("eval_*") if REPORT_RE.fullmatch(d.name) and (d / "report.html").exists()),
+                  reverse=True)
+    hist = {}
+    if (REPORTS / "history.csv").exists():
+        with (REPORTS / "history.csv").open(newline="", encoding="utf-8") as f:
+            hist = {r.get("report"): r for r in csv.DictReader(f)}
+    esc = lambda v: str(v).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+
+    def pct(v):
+        try:
+            return f"{100 * float(v):.0f}%"
+        except (TypeError, ValueError):
+            return "–"
+
+    rows = []
+    for run in runs:
+        h = hist.get(run, {})
+        when = f"{run[5:9]}-{run[9:11]}-{run[11:13]} {run[14:16]}:{run[16:18]}"
+        where = h.get("jetson") or h.get("device") or ""
+        ms = h.get("median_ms")
+        rows.append(f"<tr><td><a href='/reports/{run}'>{when}</a></td><td>{esc(where)}<br><small>{esc(h.get('model_format', ''))}"
+                    f"</small></td><td>{pct(h.get('held_out_bin_acc'))}"
+                    + (f"<br><small>{esc(h['held_out_photos'])} photos</small>" if h.get("held_out_photos") else "")
+                    + f"</td><td>{pct(h.get('held_out_macro_f1'))}</td><td>{f'{float(ms):.0f} ms' if ms else '–'}</td></tr>")
+    body = ("<table><tr><th>report</th><th>where</th><th>right bin<br><small>held-out</small></th><th>macro F1</th>"
+            "<th>time / photo</th></tr>" + "".join(rows) + "</table>") if rows else (
+        "<p>No reports yet. Run <code>python scripts/evaluate.py</code> on this computer; the Jetson also writes one "
+        "after each nightly model update.</p>")
+    return ("<!doctype html><html><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+            "<title>BioTag model reports</title><style>body{font:15px/1.5 system-ui,sans-serif;margin:20px;color:#1d2125}"
+            "table{border-collapse:collapse;width:100%;max-width:760px}th,td{border-bottom:1px solid #e3e6ea;padding:8px 6px;"
+            "text-align:left;vertical-align:top}th{font-size:12px;color:#68707a;text-transform:uppercase}small{color:#68707a}"
+            "a{color:#0969da}</style></head><body><p><a href='/'>← BioTag</a></p><h1>Model reports</h1>"
+            "<p><small>Made by scripts/evaluate.py: confusion matrices, precision / recall / F1 and response times. "
+            "Open one for the details.</small></p>" + body + "</body></html>").encode()
 
 
 # --------------------------------------------------------------- photo log
@@ -670,6 +712,17 @@ class Handler(BaseHTTPRequestHandler):
                 if r["split"] == NO_TAG:
                     r["item_boxes"] = read_item_boxes(r["file"])
             self.send_json(rows)
+        elif u.path in ("/reports", "/reports/") or u.path.startswith("/reports/eval_"):  # model reports: admin only
+            if not self.is_admin():
+                self.send_error(404)
+                return
+            run = u.path.rstrip("/").split("/")[-1]
+            if run == "reports":
+                self.send_body(reports_page(), "text/html; charset=utf-8", cache="no-store")
+            elif REPORT_RE.fullmatch(run) and (REPORTS / run / "report.html").exists():
+                self.send_body((REPORTS / run / "report.html").read_bytes(), "text/html; charset=utf-8", cache="no-store")
+            else:
+                self.send_error(404)
         elif u.path.startswith("/photos/"):
             parts = u.path.split("/")
             try:

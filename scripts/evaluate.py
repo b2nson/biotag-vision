@@ -32,8 +32,15 @@ Output: reports/eval_<date>_<time>/report.html (open in a browser, prints well),
 metrics.json, per_photo.csv, and one line added to reports/history.csv so runs
 can be compared over time.
 
+On the Jetson (Orin Nano) it scores the TensorRT engines the bin really runs
+(models/*.engine, used automatically when they exist; --pt for the .pt files),
+reads the phone app's photos from ~/biotag-data/real (or $BIOTAG_REAL_DIR), and
+records the Jetson model, power mode and JetPack version, so the response times
+are the bin's own. The phone app shows the reports to the admin at /reports.
+
 Examples:
   python scripts/evaluate.py                  # all real photos, auto device
+  python scripts/evaluate.py --pt             # the .pt models even where engines exist
   python scripts/evaluate.py --device 0       # on the GPU
   python scripts/evaluate.py --synthetic 300  # also score 300 synthetic images (needs data/det, data/cls)
   python scripts/evaluate.py --no-item        # skip the item classifier
@@ -48,7 +55,9 @@ import io
 import json
 import math
 import random
+import os
 import statistics
+import subprocess
 import sys
 import time
 from collections import Counter, defaultdict
@@ -236,6 +245,56 @@ def items_val_set(items_dir: Path):
     return {p.stem.split("_r")[0] if "_r" in p.stem[-4:] else p.stem for p in d.rglob("*") if p.suffix.lower() in IMG_EXTS}
 
 
+def default_model(stem, pt_only=False):
+    """The TensorRT engine when there is one (the Jetson builds them), else the .pt file. Same rule as the apps."""
+    engine = ROOT / "models" / f"{stem}.engine"
+    return str(engine if engine.exists() and not pt_only else ROOT / "models" / f"{stem}.pt")
+
+
+def default_real():
+    """Where the photos are: $BIOTAG_REAL_DIR, the phone app's folder on the Jetson, or data/real."""
+    env = os.environ.get("BIOTAG_REAL_DIR")
+    phone = Path.home() / "biotag-data" / "real"  # the biotag-capture service on the Jetson saves here
+    return env or str(phone if phone.exists() else ROOT / "data" / "real")
+
+
+def _read(path):
+    try:
+        return Path(path).read_text(errors="replace").strip("\x00 \n")
+    except OSError:
+        return ""
+
+
+def hardware_info():
+    """Jetson model, power mode and L4T release; empty on a PC."""
+    info = {}
+    model = _read("/proc/device-tree/model")
+    if "jetson" in model.lower() or "orin" in model.lower():
+        info["jetson"] = model
+        rel = _read("/etc/nv_tegra_release").split("\n")[0]
+        if rel:  # "# R36 (release), REVISION: 4.3, ..." -> "L4T R36.4.3"
+            parts = rel.replace("#", "").split(",")
+            major = parts[0].split()[0] if parts and parts[0].split() else ""
+            rev = next((x.split(":")[1].strip() for x in parts if "REVISION" in x), "")
+            info["l4t"] = f"L4T {major}.{rev}".rstrip(".")
+        try:
+            q = subprocess.run(["nvpmodel", "-q"], capture_output=True, text=True, timeout=5).stdout
+            mode = next((ln.split(":", 1)[1].strip() for ln in q.splitlines() if "Power Mode" in ln), "")
+            if mode:
+                info["power_mode"] = mode
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return info
+
+
+def bin_running():
+    """True when the bin (user service biotag-bin) is running: it shares the GPU and slows the timings."""
+    try:
+        return subprocess.run(["systemctl", "--user", "is-active", "--quiet", "biotag-bin"], timeout=5).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
 def model_id(p: Path):
     if not p.exists():
         return None
@@ -244,6 +303,7 @@ def model_id(p: Path):
         for chunk in iter(lambda: f.read(1 << 20), b""):
             h.update(chunk)
     return {"file": str(p.relative_to(ROOT)) if p.is_relative_to(ROOT) else str(p), "sha1": h.hexdigest()[:10],
+            "format": "TensorRT engine" if p.suffix == ".engine" else "PyTorch" if p.suffix == ".pt" else p.suffix,
             "modified": dt.datetime.fromtimestamp(p.stat().st_mtime).isoformat(timespec="minutes")}
 
 
@@ -660,7 +720,11 @@ PAIR_N = {"det_precision": "det_recall", "det_f1": "det_recall", "map50_95": "ma
 def write_report(out: Path, R: dict):
     h = [f"<!doctype html><html><head><meta charset=utf-8><title>BioTag evaluation {esc(R['when'])}</title>"
          f"<style>{CSS}</style></head><body>",
-         f"<h1>BioTag model evaluation</h1><div class=sub>{esc(R['when'])} · device {esc(R['device'])} · "
+         f"<h1>BioTag model evaluation</h1><div class=sub>{esc(R['when'])} · "
+         + (f"{esc(R['hardware']['jetson'])}" + (f" ({esc(R['hardware']['power_mode'])} power mode)" if R['hardware'].get('power_mode') else "")
+            + (f" · {esc(R['hardware']['l4t'])}" if R['hardware'].get('l4t') else "") + " · "
+            if R.get("hardware", {}).get("jetson") else "")
+         + f"device {esc(R['device'])} · {esc(R['model_format'])} · "
          f"detector confidence ≥ {R['settings']['det_conf']} · sticker classifier ≥ {R['settings']['cls_conf']} · "
          f"item classifier ≥ {R['settings']['item_conf']}</div>"]
 
@@ -779,8 +843,11 @@ def write_report(out: Path, R: dict):
                 h.append(f"<h3>{title}</h3>" + cm_table(I[key]["cm"], BINS, BINS) + prf_table(I[key]["metrics"]))
 
     # ---- 6. timing
-    h.append("<h2>6. Response time</h2><p>Milliseconds per photo on this computer (" + esc(R["device"]) + "), after a "
-             "warm-up. The bin's Jetson will differ; run this script there for its numbers.</p>"
+    on_jetson = bool(R.get("hardware", {}).get("jetson"))
+    h.append("<h2>6. Response time</h2><p>Milliseconds per photo on " + (esc(R["hardware"]["jetson"]) if on_jetson else
+             "this computer (" + esc(R["device"]) + ")") + f" with the {esc(R['model_format'])} models, after a warm-up. "
+             + ("These are the bin's own times." if on_jetson and "TensorRT" in R["model_format"] else
+                "The bin's Jetson will differ; run this script there for its numbers.") + "</p>"
              "<table><tr><th>step</th><th>runs</th><th>mean</th><th>median</th><th>95th pct</th><th>worst</th></tr>")
     for k, label in (("detect", "detect sticker"), ("qr", "read QR code"), ("classify", "sticker classifier"),
                      ("item", "item classifier"), ("total", "total per photo")):
@@ -809,12 +876,32 @@ def write_report(out: Path, R: dict):
             (out / f"curves_{name.split()[0]}.png").write_bytes(png)
             h.append(f"<img alt='{esc(name)} curves' src='data:image/png;base64,{base64.b64encode(png).decode()}'>")
 
-    h.append("<h2>Models</h2><table><tr><th>model</th><th>file</th><th>sha1</th><th>modified</th></tr>"
-             + "".join(f"<tr><td>{k}</td><td>{esc(v['file'])}</td><td><code>{v['sha1']}</code></td><td>{v['modified']}</td></tr>"
+    h.append("<h2>Models</h2><table><tr><th>model</th><th>file</th><th>format</th><th>sha1</th><th>modified</th></tr>"
+             + "".join(f"<tr><td>{k}</td><td>{esc(v['file'])}</td><td>{esc(v['format'])}</td><td><code>{v['sha1']}</code></td>"
+                       f"<td>{v['modified']}</td></tr>"
                        for k, v in R["models"].items() if v) + "</table>")
     h.append("<p class=sub>Made by <code>scripts/evaluate.py</code>. Per-photo results: <code>per_photo.csv</code>; "
              "all numbers: <code>metrics.json</code>.</p></body></html>")
     (out / "report.html").write_text("".join(h), encoding="utf-8")
+
+
+def append_history(path: Path, row: dict):
+    """Add a row to history.csv. If this version has columns an older file lacks, rewrite it with all of them."""
+    old_rows, fields = [], list(row)
+    if path.exists():
+        with path.open(newline="", encoding="utf-8") as f:
+            r = csv.DictReader(f)
+            old_rows, old_fields = list(r), r.fieldnames or []
+        if old_fields == fields:
+            with path.open("a", newline="", encoding="utf-8") as f:
+                csv.DictWriter(f, fieldnames=fields).writerow(row)
+            return
+        fields = old_fields + [k for k in row if k not in old_fields]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=fields, restval="")
+        w.writeheader()
+        w.writerows(old_rows + [row])
 
 
 def jsonable(o):
@@ -832,12 +919,13 @@ def jsonable(o):
 # ================================================================ main
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--det", default=str(ROOT / "models" / "biotag_det.pt"))
-    ap.add_argument("--cls", default=str(ROOT / "models" / "biotag_cls.pt"))
-    ap.add_argument("--item", default=str(ROOT / "models" / "biotag_item.pt"))
+    ap.add_argument("--det", default=None, help="default: models/biotag_det.engine if there is one, else .pt")
+    ap.add_argument("--cls", default=None, help="default: models/biotag_cls.engine if there is one, else .pt")
+    ap.add_argument("--item", default=None, help="default: models/biotag_item.engine if there is one, else .pt")
+    ap.add_argument("--pt", action="store_true", help="use the .pt models even where TensorRT engines exist")
     ap.add_argument("--bins", default=str(ROOT / "models" / "bins.txt"))
     ap.add_argument("--no-item", action="store_true", help="skip the item classifier")
-    ap.add_argument("--real", default=str(ROOT / "data" / "real"))
+    ap.add_argument("--real", default=None, help="default: $BIOTAG_REAL_DIR, ~/biotag-data/real (Jetson) or data/real")
     ap.add_argument("--data", default=str(ROOT / "data"), help="synthetic data (det/, cls/) and items/")
     ap.add_argument("--runs", default=str(ROOT / "runs"), help="training runs with results.csv")
     ap.add_argument("--synthetic", type=int, default=200, help="synthetic images to score if data/det exists, 0 = none")
@@ -854,6 +942,12 @@ def main():
     ap.add_argument("--no-map", action="store_true", help="skip the mAP runs (faster)")
     args = ap.parse_args()
 
+    args.det = args.det or default_model("biotag_det", args.pt)
+    args.cls = args.cls or default_model("biotag_cls", args.pt)
+    args.item = args.item or default_model("biotag_item", args.pt)
+    args.real = args.real or default_real()
+    print(f"models: {Path(args.det).name}, {Path(args.cls).name}"
+          + ("" if args.no_item or not Path(args.item).exists() else f", {Path(args.item).name}") + f"   photos: {args.real}")
     if not Path(args.det).exists():
         raise SystemExit(f"detector {args.det} not found")
     real, data = Path(args.real), Path(args.data)
@@ -891,7 +985,10 @@ def main():
     no_tag = [r for r in recs if r["group"] == "no_tag"]
     by_group = {g: [r for r in recs if r["group"] == g] for g in GROUPS}
 
-    R = {"when": when.isoformat(timespec="minutes"), "device": device, "counts": dict(counts),
+    hw = hardware_info()
+    fmt = sorted({Path(p).suffix for p in (args.det, args.cls) if Path(p).exists()})
+    R = {"when": when.isoformat(timespec="minutes"), "device": device, "counts": dict(counts), "hardware": hw,
+         "model_format": " + ".join("TensorRT" if f == ".engine" else "PyTorch" if f == ".pt" else f for f in fmt),
          "skipped": dict(skipped), "notes": [],
          "settings": {k: getattr(args, k) for k in ("det_conf", "cls_conf", "item_conf", "item_empty", "max_box",
                                                      "det_imgsz", "cls_imgsz")},
@@ -972,6 +1069,10 @@ def main():
     R["curves"] = training_curves(Path(args.runs))
 
     # ---- caveats the reader should know
+    if bin_running():
+        R["notes"].append("The bin (biotag-bin) was running during this evaluation and shares the GPU, so the "
+                          "response times are slower than the bin alone. For clean timings: "
+                          "<code>systemctl --user stop biotag-bin</code>, run this, then start it again.")
     n_held = len(held)
     if n_held < 30:
         R["notes"].append(f"Only <b>{n_held}</b> held-out photos with a sticker. One photo moves the accuracy by about "
@@ -1004,7 +1105,8 @@ def main():
 
     hist = Path(args.out) / "history.csv"
     hp = R["pipeline"].get("held_out", {}).get("metrics", {})
-    row = {"when": R["when"], "device": device,
+    row = {"when": R["when"], "device": device, "jetson": hw.get("jetson", ""), "power_mode": hw.get("power_mode", ""),
+           "model_format": R["model_format"],
            "det_sha1": (R["models"]["detector"] or {}).get("sha1"), "cls_sha1": (R["models"]["sticker classifier"] or {}).get("sha1"),
            "item_sha1": (R["models"]["item classifier"] or {}).get("sha1"),
            "held_out_photos": n_held,
@@ -1015,12 +1117,7 @@ def main():
            "held_out_map50": (R["maps"].get("held_out") or {}).get("map50"),
            "no_tag_bin_acc": R["pipeline"].get("no_tag", {}).get("metrics", {}).get("accuracy", {}).get("value"),
            "median_ms": (R["timing"].get("total") or {}).get("median"), "report": str(out.name)}
-    new = not hist.exists()
-    with hist.open("a", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=list(row))
-        if new:
-            w.writeheader()
-        w.writerow({k: (f"{v:.4f}" if isinstance(v, float) else v) for k, v in row.items()})
+    append_history(hist, {k: (f"{v:.4f}" if isinstance(v, float) else v) for k, v in row.items()})
 
     # ---- console summary
     print()

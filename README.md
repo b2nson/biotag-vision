@@ -166,7 +166,21 @@ This writes a report to `reports/eval_<date>_<time>/report.html`. Open it in a b
 - **Response time:** mean, median, 95th percentile and worst case for each step, in milliseconds.
 - **Training curves:** loss and accuracy per epoch from `runs/*/results.csv`, the best epoch, and whether training had leveled off or started to overfit.
 
-Every percentage shows its photo count and a 95% confidence interval. The script also writes `metrics.json` and `per_photo.csv` next to the report, and adds one line per run to `reports/history.csv` so you can compare models over time. Run it on the Jetson to get the bin's own response times.
+Every percentage shows its photo count and a 95% confidence interval. The script also writes `metrics.json` and `per_photo.csv` next to the report, and adds one line per run to `reports/history.csv` so you can compare models over time.
+
+**On the Jetson.** The same script runs on the Orin Nano and gives the bin's own numbers:
+
+```bash
+cd ~/repos/BioTag/biotag-vision
+.venv/bin/python scripts/evaluate.py
+```
+
+- It uses the TensorRT engines the bin runs (`models/*.engine`) when they exist. Add `--pt` to score the `.pt` files instead, for example to check that FP16 engines didn't lose accuracy.
+- It reads the phone app's photos from `~/biotag-data/real` (or `$BIOTAG_REAL_DIR`).
+- The report names the Jetson model, power mode (`nvpmodel`) and JetPack (L4T) version.
+- If the bin is running, the report notes that it shares the GPU and slows the timings. For clean numbers, run `systemctl --user stop biotag-bin` first and start it again after.
+- `update_models_jetson.py` writes a report after every nightly model update (step 5 below).
+- **Viewing reports:** open the phone app with the admin link, then ☰ → **Model reports**. It lists every report with its held-out accuracy, macro F1 and time per photo; tap one to open it. Visitors don't see the menu item, and `/reports` returns "not found" for them. The `reports/` folder is ignored by git on every computer.
 
 ## Items with no BioTag (item classifier)
 
@@ -218,6 +232,7 @@ At the end of every overnight run, `train_overnight.py` calls `scripts/send_to_j
 2. Scores the new engines and the current ones on the real test photos: share of stickers found, share read as the right bin, and speed.
 3. Switches to the new engines (`models/biotag_det.engine`, `models/biotag_cls.engine`) only if they score at least as well. The old ones are kept in `models/previous/`. If an item classifier was sent, `models/biotag_item.engine` is built and swapped in without scoring, because there are no labeled no-tag test photos on the Jetson yet.
 4. Restarts the bin (user service `biotag-bin`) and the phone app (`biotag-capture`), if they're running.
+5. Writes the full evaluation report (`scripts/evaluate.py`) for the engines now in use, with this Jetson's response times. Open it from the phone app: ☰ → Model reports. `--no-report` skips this step, and `--eval-only --no-report` just scores the current engines.
 
 Each result is a line in `logs/model_updates.log` on the Jetson. If the Jetson is off or the hand-off fails, the models stay on the PC, and you can run `python scripts/send_to_jetson.py` later.
 

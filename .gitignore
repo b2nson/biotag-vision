@@ -25,5 +25,5 @@ models/incoming/
 models/previous/
 models/deployed/
 data/real/labels/*.cache
-# evaluation reports (scripts/evaluate.py); history.csv is kept
-reports/eval_*/
+# evaluation reports (scripts/evaluate.py), made on each computer (the Jetson's git pull must never trip on them)
+reports/
