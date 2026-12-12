@@ -49,7 +49,7 @@ class FakeGpio:
 
 def servo_cfg(**kw):
     cfg = copy.deepcopy(DEFAULTS["servo"])
-    cfg.update({"step_ms": 0.5, "hold_s": 0.05, **kw})
+    cfg.update({"step_ms": 0.5, "hold_s": 0.05, "release_at_rest": False, **kw})
     return cfg
 
 
@@ -83,6 +83,36 @@ def test_recycle_runs_full_cycle():
     finally:
         lid.stop()
     assert gpio.cleaned and not gpio.pwm.running
+
+
+def test_release_at_rest_stops_hardware_pulses_after_each_cycle():
+    """A steady rest pulse made the servos hunt and jitter; with release_at_rest the pulses stop."""
+    gpio = FakeGpio()
+    lid = ServoLid(servo_cfg(release_at_rest=True), gpio).start()
+    try:
+        assert gpio.pwm.duties == [REST, 0]           # moved to rest, then pulses off
+        assert lid.open_lid("R")
+        assert wait_event(lid) == [["EVT", "CLOSED", "R", "CYCLE"]]
+        d = gpio.pwm.duties
+        assert d[-1] == 0 and d[-2] == REST and min(x for x in d if x) == TOP
+    finally:
+        lid.stop()
+
+
+def test_sweep_moves_once_per_servo_frame():
+    """1 degree every 12 ms didn't line up with 20 ms servo frames (uneven jerks); one update per frame."""
+    gpio = FakeGpio()
+    lid = ServoLid(servo_cfg(step_ms=12, hold_s=0.0), gpio).start()
+    try:
+        t0 = time.monotonic()
+        lid._sweep(lid.open)                          # 50 degrees at 12 ms/deg = 0.6 s
+        took = time.monotonic() - t0
+        steps = len(gpio.pwm.duties) - 1
+        assert 0.55 < took < 0.8
+        assert 20 <= steps <= 35                      # ~30 frames, not 50 one-degree steps
+        assert gpio.pwm.duties[-1] == TOP
+    finally:
+        lid.stop()
 
 
 def test_other_bins_do_not_move_servo():
@@ -196,19 +226,18 @@ def test_soft_pwm_sends_servo_pulses_and_stops_at_duty_zero():
     assert gpio.outputs[-1][1:] == (31, gpio.LOW)
 
 
-def test_default_pins_recycle_33_landfill_15_hardware_compost_31_software():
+def test_default_pins_recycle_33_landfill_15_compost_32_all_hardware():
     gpio = MultiGpio()
-    lids = make_lid(servo_cfg(), gpio).start()       # default pins: recycle 33, landfill 15, compost 31
+    lids = make_lid(servo_cfg(), gpio).start()       # default pins: recycle 33, landfill 15, compost 32
     try:
-        assert set(gpio.pwms) == {33, 15} and lids.lids["C"].software and lids.lids["C"].pin == 31
+        assert set(gpio.pwms) == {33, 15, 32} and not any(l.software for l in lids.lids.values())
         assert lids.open_lid("L") and wait_event(lids) == [["EVT", "CLOSED", "L", "CYCLE"]]
         assert TOP in gpio.pwms[15].duties and gpio.pwms[33].duties == [REST]
-        before = len(high_pulses(gpio, 31))
         assert lids.open_lid("C") and wait_event(lids) == [["EVT", "CLOSED", "C", "CYCLE"]]
-        assert len(high_pulses(gpio, 31)) > before + 5
+        assert TOP in gpio.pwms[32].duties and gpio.pwms[33].duties == [REST]
     finally:
         lids.stop()
-    assert sorted(gpio.cleaned) == [15, 31, 33]
+    assert sorted(gpio.cleaned) == [15, 32, 33]
 
 
 def test_pins_without_hardware_pwm_get_software_pwm():
@@ -246,7 +275,7 @@ def test_bins_without_a_servo_report_closed_and_single_pin_config_still_works():
 
 
 def test_default_config_has_one_servo_per_bin():
-    assert DEFAULTS["servo"]["pins"] == {"R": 33, "L": 15, "C": 31}
+    assert DEFAULTS["servo"]["pins"] == {"R": 33, "L": 15, "C": 32}
 
 
 class BrokenPinGpio(MultiGpio):

@@ -9,7 +9,7 @@ tools/servo_direct.py. Other bins have no lid, so they report CLOSED at once.
 PWM setup (jetson-io, the pin 33 50 Hz overlay, wiring) is described in
 tools/servo_direct.py.
 
-One servo per bin: make_lid(cfg) with servo.pins, e.g. {R: 33, L: 15, C: 31}, gives a ServoLids
+One servo per bin: make_lid(cfg) with servo.pins, e.g. {R: 33, L: 15, C: 32}, gives a ServoLids
 that runs each bin's own servo. Only pins 15, 32 and 33 have hardware PWM on the Orin Nano; any
 other pin gets software PWM (SoftPwm): pulses timed by a thread, a little jittery, so the pulses
 stop once the lid is back at rest and the servo doesn't buzz.
@@ -133,6 +133,9 @@ class ServoLid:
         self.software = mode == "software" or (mode == "auto" and self.pin not in HARDWARE_PWM_PINS)
         if cfg.get("reverse", False):           # same as servo_direct.py --reverse
             self.min_us, self.max_us = self.max_us, self.min_us
+        # Stop the pulses once the lid is back at rest (hardware pins too): a servo held at rest by a
+        # steady pulse hunts around its target and buzzes/jitters, and the lid needs no torque to stay shut.
+        self.release = bool(cfg.get("release_at_rest", False))
         self._gpio = gpio
         self._pwm = None
         self._angle = self.rest
@@ -193,6 +196,9 @@ class ServoLid:
                 "  sudo sed -i '/^\\s*OVERLAYS /{/biotag-pwm5-50hz/!s|$|,/boot/biotag-pwm5-50hz.dtbo|}' "
                 "/boot/extlinux/extlinux.conf && sudo reboot\n"
                 "See jetson/tools/servo_direct.py and jetson/dt/biotag-pwm5-50hz.dts.") from exc
+        if self.release:
+            time.sleep(0.5)                    # move to rest, then stop the pulses
+            self._pwm.ChangeDutyCycle(0)
         self._angle = self.rest
         self.connected = True
         log.info("servo lid on pin %d for bins %s (%.0f -> %.0f deg)",
@@ -202,8 +208,8 @@ class ServoLid:
     def stop(self) -> None:
         try:
             self.close_lid()
-        except OSError as exc:                   # shutting down anyway: don't let one lid stop the others
-            log.warning("lid on pin %d didn't go back to rest: %s", self.pin, exc)
+        except OSError as exc:   # shutting down anyway (systemd may stop the software PWM child first):
+            log.warning("lid on pin %d didn't go back to rest: %s", self.pin, exc)  # don't let one lid stop the others
         if self._pwm is not None:
             self._pwm.stop()
             self._pwm = None
@@ -236,7 +242,7 @@ class ServoLid:
         if self._pwm is not None:
             with self._lock:
                 self._sweep(self.rest, abortable=False)
-                if self.software:
+                if self.software or self.release:
                     time.sleep(0.3)
                     self._pwm.ChangeDutyCycle(0)
         return True
@@ -260,23 +266,31 @@ class ServoLid:
             self._abort.wait(self.hold_s)
             self._sweep(self.rest, abortable=False)
             time.sleep(0.3)                    # let it settle before the next item
-            if self.software:
-                self._pwm.ChangeDutyCycle(0)   # software pulses jitter: stop them while it rests
+            if self.software or self.release:
+                self._pwm.ChangeDutyCycle(0)   # no pulses while it rests: no buzz or jitter
         self.events.put(["EVT", "CLOSED", bin_id, "CYCLE"])
 
     def _sweep(self, target: float, abortable: bool = True) -> None:
-        """Move 1 degree per step so the lid doesn't slam."""
+        """Move at step_ms per degree so the lid doesn't slam. The angle is updated once per servo
+        frame (20 ms) from the clock: 1 degree every 12 ms didn't line up with the 20 ms pulses, so
+        the servo saw 0, 1 or 2 degree jumps per frame and moved in uneven jerks."""
         if self.step_s <= 0:
             self._angle = target
             self._pwm.ChangeDutyCycle(self._duty(target))
             return
-        step = 1.0 if target > self._angle else -1.0
-        while abs(target - self._angle) >= 1.0:
+        start_angle, t0 = self._angle, time.monotonic()
+        span = target - start_angle
+        total = abs(span) * self.step_s
+        frame = min(PERIOD_US / 1e6, total) if total > 0 else 0
+        while total > 0:
             if abortable and self._abort.is_set():
                 return
-            self._angle += step
+            f = min(1.0, (time.monotonic() - t0) / total)
+            self._angle = start_angle + span * f
+            if f >= 1.0:
+                break
             self._pwm.ChangeDutyCycle(self._duty(self._angle))
-            time.sleep(self.step_s)
+            time.sleep(frame)
         self._angle = target
         self._pwm.ChangeDutyCycle(self._duty(target))
 

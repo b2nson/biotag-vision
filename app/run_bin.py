@@ -22,7 +22,7 @@ Run (on the Jetson, after export_trt.py):
   python app/run_bin.py ... --source usb                     # first USB webcam, whatever /dev/videoN it got
   python app/run_bin.py ... --source csi                     # Pi Camera v2 (IMX219): the first CSI camera found; csi:1 = second (only with both connectors on)
   python app/run_bin.py ... --source csi --flip 2            # camera mounted upside down
-  python app/run_bin.py ... --source csi --servo             # lid servos on Jetson pins 33/15/31, no ESP32
+  python app/run_bin.py ... --source csi --servo             # lid servos on Jetson pins 33/15/32, no ESP32
 Test on a laptop with the .pt files and a video/image instead of a camera:
   python app/run_bin.py --det models/biotag_det.pt --cls models/biotag_cls.pt --source test.mp4
 The item classifier (models/biotag_item.*, scripts/train_items.py) is picked up
@@ -66,12 +66,12 @@ TRASH_LIKE = {"bottle", "wine glass", "cup", "fork", "knife", "spoon", "bowl", "
 
 
 def parse_servo_pins(text):
-    """"recycle=33,landfill=15,compost=31" -> {"R": 33, "L": 15, "C": 31}."""
+    """"recycle=33,landfill=15,compost=32" -> {"R": 33, "L": 15, "C": 32}."""
     pins = {}
     for part in filter(None, (p.strip() for p in text.split(","))):
         name, _, pin = part.partition("=")
         if name not in BIN_TO_LETTER or not pin.isdigit():
-            raise SystemExit(f"--servo-pins: bad entry {part!r} (use e.g. recycle=33,landfill=15,compost=31)")
+            raise SystemExit(f"--servo-pins: bad entry {part!r} (use e.g. recycle=33,landfill=15,compost=32)")
         pins[BIN_TO_LETTER[name]] = int(pin)
     if len(set(pins.values())) < len(pins):
         raise SystemExit("--servo-pins: two bins on the same pin")
@@ -458,6 +458,46 @@ class GreenPTStep:
         return decision, False
 
 
+class SwapWatch:
+    """An item the stickers can't sort (item AI / unsure), swapped in without the view going empty.
+
+    GreenPT was only asked while `armed` (after an empty view), and its answer was reused for anything
+    unsure until the view went empty: a swapped-in item was sorted by the item AI alone, or by the last
+    item's GreenPT answer. This compares the raw local read with the raw read the last item was sorted
+    on; when it shows another bin for 2x --stable frames and --swap-secs, step() says to ask GreenPT again.
+    """
+
+    def __init__(self, stable, secs):
+        self.need, self.secs = 2 * stable, secs
+        self.last_raw = None      # local (pre-GreenPT) bin of the last sorted item
+        self.frames, self.since = 0, 0.0
+        self.asked = False        # GreenPT was asked about the swapped-in item
+
+    def committed(self, raw_bin):
+        """An item was sorted (or GreenPT said the swapped-in item goes in the same bin): track it."""
+        self.last_raw, self.frames, self.asked = raw_bin, 0, False
+
+    def step(self, raw, armed, now):
+        """True once per swap: forget GreenPT's old answer and ask it about the item in view."""
+        if armed or raw is None or raw[1] not in ("ITEM", "UNSURE") or self.last_raw is None:
+            self.frames = 0
+            if armed:
+                self.asked = False
+            return False
+        if raw[0] == self.last_raw:
+            self.frames, self.asked = 0, False
+            return False
+        if self.asked:
+            return False
+        if self.frames == 0:
+            self.since = now
+        self.frames += 1
+        if self.frames >= self.need and now - self.since >= self.secs:
+            self.asked = True
+            return True
+        return False
+
+
 class Feedback:
     """After a sort the AI made (anything but a QR code), ask "Is the AI right?" with Right / Wrong buttons.
 
@@ -565,12 +605,14 @@ def main():
     ap.add_argument("--feedback-dir", default=str(Path(__file__).resolve().parents[1] / "data" / "feedback"),
                     help="where Right / Wrong photos are saved")
     ap.add_argument("--stable", type=int, default=5, help="frames a decision must hold before sorting")
+    ap.add_argument("--swap-secs", type=float, default=2.0,
+                    help="an item swapped without the view going empty must show a different bin this long to be sorted")
     ap.add_argument("--no-decode", action="store_true", help="skip QR decoding, always use the classifier")
     ap.add_argument("--serial", default=None, help="ESP32 port, e.g. /dev/ttyUSB0 or /dev/ttyACM0")
     ap.add_argument("--baud", type=int, default=115200)
     ap.add_argument("--servo", action="store_true",
                     help="cycle the sorted bin's lid servo on the Jetson's header pins (90 -> 140 -> 90)")
-    ap.add_argument("--servo-pins", default="recycle=33,landfill=15,compost=31",
+    ap.add_argument("--servo-pins", default="recycle=33,landfill=15,compost=32",
                     help="BOARD pin of each bin's servo; a bin left out has no lid. 15, 32 and 33 have hardware "
                          "PWM, other pins get software PWM")
     ap.add_argument("--trigger", action="store_true", help="decide only after the ESP32 sends 'B' (beam broken)")
@@ -630,6 +672,8 @@ def main():
     empty_frames = 0
     last = None           # ...or a new item replacing the last one: a different QR code, or a different
     other_frames = 0      # bin held for 2x --stable frames (other_frames counts those)
+    other_since = 0.0     # ...and for --swap-secs (when the other bin was first seen)
+    swap = SwapWatch(args.stable, args.swap_secs)
     banner_until = 0.0
     trigger_until = 0.0
     trigger_votes = []
@@ -694,8 +738,14 @@ def main():
         now = time.time()
         commit = None
         waiting = False
+        raw = decision                     # the local read, before GreenPT replaces it
         if not args.trigger:               # an item the local models can't read: GreenPT comes next
-            decision, waiting = gpt.step(decision, frame, now, may_ask=armed)
+            if swap.step(raw, armed, now):
+                gpt.reset()
+                print("[greenpt] another item was swapped in, asking GreenPT about it")
+            decision, waiting = gpt.step(decision, frame, now, may_ask=armed or swap.asked)
+            if swap.asked and decision and decision[1] == "GREENPT" and last and decision[0] == last[0]:
+                swap.committed(raw[0])     # GreenPT: same bin as the last item, nothing new to sort
         if args.trigger:
             if ser.beam_broken():
                 trigger_until, trigger_votes = now + 0.6, []
@@ -716,9 +766,19 @@ def main():
                 steady = len(history) == args.stable and len(set(history)) == 1
                 # Items swapped without the view going empty in between: without this the screen
                 # stayed on the old bin while showing the new item's tag.
-                other_frames = other_frames + 1 if last and decision[0] != last[0] else 0
+                if last and decision[0] != last[0]:
+                    other_since = now if other_frames == 0 else other_since
+                    other_frames += 1
+                else:
+                    other_frames = 0
                 new_code = bool(decision[5]) and last is not None and decision[5] != last[5]
-                if steady and (armed or new_code or other_frames >= 2 * args.stable):
+                # The item AI flips bins for a moment while a hand moves the item in or out of view; at 30 fps
+                # 2x --stable frames was only ~0.3 s, so it opened a second (wrong) lid. Hold for --swap-secs too.
+                swapped = other_frames >= 2 * args.stable and now - other_since >= args.swap_secs
+                # GreenPT answered for a swapped-in item (the swap already held for --swap-secs): sort it now
+                swapped = swapped or (swap.asked and decision[1] == "GREENPT" and last is not None
+                                      and decision[0] != last[0])
+                if steady and (armed or new_code or swapped):
                     commit, armed, other_frames = decision, False, 0
             elif mixed or waiting:         # items for different bins, or waiting for GreenPT: not empty,
                 empty_frames = other_frames = 0  # but nothing to sort yet
@@ -735,6 +795,7 @@ def main():
             fb.pending = None              # a new item is in view: the question was about the last one
         if commit:
             last = commit
+            swap.committed(raw[0] if raw and raw[1] in ("ITEM", "UNSURE") else commit[0])
             if commit[1] in ("TAG", "AI"):  # a sticker was read: a different item from the one GreenPT saw
                 gpt.reset()
             b, src, conf, cond, dconf, payload = commit
